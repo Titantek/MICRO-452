@@ -6,11 +6,16 @@ from math import isfinite
 
 @dataclass
 class NavigationConfig:
-    arena_width_m: float = 1.485
-    arena_height_m: float = 1.05
+    # Playground = 4 x 4 A4 sheets (297 x 210 mm each) minus 1 cm per side length,
+    # measured between the outer corners of the corner ArUco markers.
+    arena_width_m: float = 4 * 0.297 - 0.01     # 1.178 m
+    arena_height_m: float = 4 * 0.210 - 0.01    # 0.830 m
     resolution_m: float = 0.005
-    robot_radius_m: float = 0.079
-    safety_margin_m: float = 0.002
+    # Thymio footprint is 11 x 11 cm: radius = half-diagonal = 0.055 * sqrt(2) from the marker centre.
+    robot_radius_m: float = 0.078
+    # Extra room for tracking / localization errors. The Thymio position is corrected for
+    # its 5 cm marker height (computer_vision.correct_height), so 1 cm is enough.
+    safety_margin_m: float = 0.01
     smoothing_radius_m: float = 0.04
     waypoint_spacing_m: float = 0.01
 
