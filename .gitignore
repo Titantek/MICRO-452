@@ -222,3 +222,5 @@ __marimo__/
 
 # vscode settings
 .vscode/
+# simulation outputs (run_simulation.py / simulation_demo.ipynb)
+output/
