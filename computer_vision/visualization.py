@@ -50,24 +50,24 @@ def draw_playground_outline(image, start, end):
 
 def draw_obstacles(image, obstacles, labels=True):
     for obstacle in obstacles:
-        cv2.polylines(image, [obstacle.corners.astype(np.int32)], True, RED, 4)
-        for corner in obstacle.corners:
+        cv2.polylines(image, [obstacle["corners"].astype(np.int32)], True, RED, 4)
+        for corner in obstacle["corners"]:
             cv2.circle(image, tuple(int(v) for v in corner), 8, ORANGE, -1)
     if labels:
         for index, obstacle in enumerate(obstacles):
-            cx, cy = (int(round(v)) for v in obstacle.center)
+            cx, cy = (int(round(v)) for v in obstacle["center"])
             draw_label(image, f"obstacle {index}", (cx - 60, cy - 15))
 
 
 def draw_frame(frame):
-    """Annotated copy of frame.warped: obstacles, Thymio and goal."""
-    image = frame.warped.copy()
-    draw_obstacles(image, frame.obstacles, labels=False)
-    draw_pose(image, frame.thymio, "thymio", BLUE)
-    draw_pose(image, frame.goal, "goal", GREEN)
+    """Annotated copy of frame["warped"]: obstacles, Thymio and goal."""
+    image = frame["warped"].copy()
+    draw_obstacles(image, frame["obstacles"], labels=False)
+    draw_pose(image, frame["thymio"], "thymio", BLUE)
+    draw_pose(image, frame["goal"], "goal", GREEN)
     # Obstacle labels last so they are never hidden behind the pose labels.
-    for index, obstacle in enumerate(frame.obstacles):
-        cx, cy = (int(round(v)) for v in obstacle.center)
+    for index, obstacle in enumerate(frame["obstacles"]):
+        cx, cy = (int(round(v)) for v in obstacle["center"])
         draw_label(image, f"obstacle {index}", (cx - 60, cy - 15))
     return image
 

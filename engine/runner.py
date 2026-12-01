@@ -1,0 +1,260 @@
+"""Main loop: vision -> Kalman filter (Filtering.ipynb) -> global path + local navigation
+(Local_Navigation.ipynb) -> Thymio motors."""
+
+import time
+
+import cv2
+import numpy as np
+
+import computer_vision as vision
+import global_navigation as nav
+
+from . import local_navigation as local
+from .filtering import TS, initial_state, kalman_filter
+from .thymio import poll, read_prox, read_wheel_speeds, set_motors, stop_motors, wait
+
+WINDOW = "Thymio navigation"
+
+
+# ------------------------------------------------------------------
+# Units: top-view pixels <-> playground mm
+# ------------------------------------------------------------------
+
+def mm_per_px(image_size, nav_config):
+    """(sx, sy) scale from top-view pixels to mm, from the arena size of the navigation config."""
+    width, height = image_size
+    return np.array([nav_config["arena_width_m"] * 1000 / width, nav_config["arena_height_m"] * 1000 / height])
+
+
+def pose_to_mm(pose, scale):
+    if pose is None:
+        return None
+    x, y, theta = pose
+    sx, sy = scale
+    return np.array([x * sx, y * sy, np.arctan2(np.sin(theta) * sy, np.cos(theta) * sx)])
+
+
+def pose_to_px(pose, scale):
+    x, y, theta = pose
+    sx, sy = scale
+    return float(x / sx), float(y / sy), float(np.arctan2(np.sin(theta) / sy, np.cos(theta) / sx))
+
+
+def points_to_px(points_mm, scale):
+    return np.asarray(points_mm, dtype=float) / scale
+
+
+# ------------------------------------------------------------------
+# Global planning and the link to local navigation
+# ------------------------------------------------------------------
+
+def plan_from(setup_frame, pose_px, nav_config):
+    """Global path from `pose_px` to the goal of `setup_frame`, using its obstacles.
+    Returns (plan, waypoints_mm). Raises ValueError if no path exists."""
+    frame = {**setup_frame, "thymio": pose_px}
+    plan = nav.plan_path(frame, nav_config)
+    return plan, plan["waypoints"] * 1000.0
+
+
+def replan(setup_frame, pose_mm, scale, nav_config, waypoints, reason, start, verbose):
+    """New waypoints from the current pose, or the old ones if planning fails."""
+    try:
+        _, new_waypoints = plan_from(setup_frame, pose_to_px(pose_mm, scale), nav_config)
+    except ValueError as error:
+        log_event(start, f"Replanning ({reason}) failed, keeping the old path: {error}", verbose)
+        return waypoints
+    log_event(start, f"Replanned ({reason})", verbose)
+    return new_waypoints
+
+
+def next_target_index(pose, waypoints, index, lookahead):
+    """Index of the first waypoint (not yet passed) farther than `lookahead` mm: the point
+    local navigation steers to in GOAL TRACKING."""
+    position = np.asarray(pose[:2])
+    while index < len(waypoints) - 1 and np.hypot(*(waypoints[index] - position)) < lookahead:
+        index += 1
+    return index
+
+
+# ------------------------------------------------------------------
+# Display / logging
+# ------------------------------------------------------------------
+
+def log_event(start, message, verbose):
+    if verbose:
+        print(f"\n[{time.monotonic() - start:6.1f} s] {message}")
+
+
+def draw_run(warped, scale, waypoints, camera_pose, estimate, target, state, goal_distance, note):
+    image = warped.copy()
+    path = np.round(points_to_px(waypoints, scale)).astype(np.int32)
+    cv2.polylines(image, [path], False, (0, 180, 0), 3, cv2.LINE_AA)
+    cv2.circle(image, tuple(np.round(points_to_px(waypoints[-1], scale)).astype(int)), 12, (0, 160, 0), -1)
+    if target is not None:
+        cv2.circle(image, tuple(np.round(points_to_px(target, scale)).astype(int)), 8, (0, 200, 255), -1)
+    if camera_pose is not None:
+        vision.draw_pose(image, pose_to_px(camera_pose, scale), "camera", (255, 0, 0))
+    if estimate is not None:
+        vision.draw_pose(image, pose_to_px(estimate, scale), "kalman", (200, 0, 200))
+    text = f"{local.state_names[state]} | goal {goal_distance:.0f} mm" + (f" | {note}" if note else "")
+    vision.draw_label(image, text, (10, 10), color=(0, 0, 0))
+    factor = min(1000 / image.shape[1], 1.0)
+    return cv2.resize(image, None, fx=factor, fy=factor) if factor < 1 else image
+
+
+def show_and_check_quit(image):
+    """Show the image; True if 'q' was pressed."""
+    cv2.imshow(WINDOW, image)
+    return cv2.waitKey(1) & 0xFF == ord("q")
+
+
+def read_camera_frame(camera, size, stabilizer, full, config):
+    """Analyse one camera image. Returns the frame dict, or None if the playground is not found."""
+    ids = vision.ALL_MARKER_IDS if full else (vision.THYMIO_ID,)
+    try:
+        return vision.analyse_frame(vision.read_frame(camera), size=size, stabilizer=stabilizer,
+                                    find_obstacles=False, marker_ids=ids,
+                                    heading_offset=config["heading_offset"])
+    except ValueError:
+        return None
+
+
+# ------------------------------------------------------------------
+# Main loop
+# ------------------------------------------------------------------
+
+async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, verbose=True):
+    """Drive the Thymio to the goal of `setup_frame` (an analysed frame with obstacles).
+
+    thymio = (client, node) from connect_thymio(), or None for a dry run (nothing is sent,
+    move the robot by hand to test the tracking).
+    Stops when the goal is reached, after config["max_duration_s"], or on 'q' in the window.
+    Returns a list of dicts: t, camera, estimate, state, command, kidnapped.
+    """
+    c = config
+    client, node = thymio if thymio is not None else (None, None)
+    if setup_frame["thymio"] is None or setup_frame["goal"] is None:
+        raise ValueError("The setup frame must contain the Thymio and the goal")
+    size = setup_frame["warped"].shape[1::-1]
+    scale = mm_per_px(size, nav_config)
+    _, waypoints = plan_from(setup_frame, setup_frame["thymio"], nav_config)
+
+    stabilizer = vision.make_stabilizer(size=size)
+    vision.update_stabilizer(stabilizer, setup_frame["markers"])
+
+    # Filtering.ipynb state
+    x_est, P_est = initial_state()
+    localized = False                     # becomes True with the first camera measurement
+    # Local_Navigation.ipynb state
+    state, obstacle_encountered, clearance_start = local.INITIAL_STATE, False, None
+    previous_state = None
+    target_index = 0
+    warped = setup_frame["warped"]
+    log = []
+
+    start = time.monotonic()
+    iteration = 0
+    try:
+        while time.monotonic() - start < c["max_duration_s"]:
+            loop_start = time.monotonic()
+
+            # 1. Vision: Thymio every frame, all markers every N frames (camera / goal moves)
+            full = iteration % c["full_detection_every"] == 0
+            iteration += 1
+            frame = read_camera_frame(camera, size, stabilizer, full, c)
+            if frame is not None:
+                warped = frame["warped"]
+            cv_position = pose_to_mm(frame["thymio"], scale) if frame is not None else None
+
+            # 2. Robot sensors
+            if node is not None:
+                poll(client)
+                speed, obst = read_wheel_speeds(node), read_prox(node)
+            else:
+                speed, obst = (0, 0), [0] * 5
+
+            # 3. Kalman filter (Filtering.ipynb)
+            first_measurement = not localized
+            if first_measurement:
+                if cv_position is None:   # no camera pose yet: wait, do not move
+                    if show and show_and_check_quit(draw_run(warped, scale, waypoints, None, None, None, state,
+                                                             np.nan, "waiting for the Thymio marker")):
+                        break
+                    await wait(client, TS - (time.monotonic() - loop_start))
+                    continue
+                localized = True
+            x_est, P_est, kidnapped = kalman_filter(cv_position, speed, x_est, P_est)
+            if first_measurement:
+                kidnapped = False         # jump from x_est = 0 to the first camera pose, not a kidnapping
+            x, y, theta = x_est.reshape(3)
+            theta = float(np.arctan2(np.sin(theta), np.cos(theta)))
+            pose = np.array([x, y, theta])
+            if kidnapped:
+                log_event(start, "Kidnapping detected, position reset to the camera", verbose)
+                state, obstacle_encountered, clearance_start = local.INITIAL_STATE, False, None
+                waypoints = replan(setup_frame, pose, scale, nav_config, waypoints, "kidnapping", start, verbose)
+                target_index = 0
+
+            # Goal moved (seen on a full detection) -> new path
+            if full and frame is not None and frame["goal"] is not None:
+                moved = np.hypot(*(pose_to_mm(frame["goal"], scale)[:2] - pose_to_mm(setup_frame["goal"], scale)[:2]))
+                if moved > c["goal_moved_mm"]:
+                    setup_frame = {**setup_frame, "goal": frame["goal"]}
+                    waypoints = replan(setup_frame, pose, scale, nav_config, waypoints,
+                                       f"goal moved {moved:.0f} mm", start, verbose)
+                    target_index = 0
+
+            # Stop when goal is reached
+            distance = float(np.hypot(*(waypoints[-1] - pose[:2])))
+            if distance < local.goal_tolerance:
+                log_event(start, "Goal reached!", verbose)
+                break
+
+            # 4. Local navigation (Local_Navigation.ipynb), steering to the next global waypoint
+            old_state = state
+            state, obstacle_encountered, clearance_start = local.update_state(
+                state, obst, x, y, obstacle_encountered, clearance_start)
+            if old_state == local.CLEARANCE and state == local.GOAL_TRACKING and c["replan_after_avoidance"]:
+                waypoints = replan(setup_frame, pose, scale, nav_config, waypoints,
+                                   "after obstacle avoidance", start, verbose)
+                target_index = 0
+            target_index = next_target_index(pose, waypoints, target_index, c["lookahead_mm"])
+            x_goal, y_goal = waypoints[target_index]
+            spLeft, spRight = local.motor_commands(state, obst, x, y, theta, x_goal, y_goal, distance)
+            if node is not None:
+                await set_motors(node, spLeft, spRight)
+
+            # 5. Logging / display
+            log.append({
+                "t": time.monotonic() - start,
+                "camera": None if cv_position is None else tuple(map(float, cv_position)),
+                "estimate": tuple(map(float, pose)),
+                "state": state,
+                "command": (spLeft, spRight),
+                "kidnapped": kidnapped,
+            })
+            if state != previous_state:
+                log_event(start, f"State changed to {state}: {local.state_names[state]}", verbose)
+                previous_state = state
+            if verbose:
+                print(f"\rState: {state} | Distance: {distance:.0f} mm | Left: {spLeft} | Right: {spRight}"
+                      f" | Prox: {obst} | camera {'ok ' if cv_position is not None else 'LOST'}   ", end="")
+            if show:
+                target = (x_goal, y_goal) if state == local.GOAL_TRACKING else None
+                note = "camera hidden" if cv_position is None else ""
+                image = draw_run(warped, scale, waypoints, cv_position, pose, target, state, distance, note)
+                if show_and_check_quit(image):
+                    log_event(start, "Stopped by user", verbose)
+                    break
+
+            # Control loop delay (filter period TS)
+            await wait(client, TS - (time.monotonic() - loop_start))
+        else:
+            log_event(start, f"Time limit of {c['max_duration_s']:.0f} s reached", verbose)
+    finally:
+        if node is not None:
+            await stop_motors(node)
+        if show:
+            cv2.destroyWindow(WINDOW)
+            cv2.waitKey(1)
+    return log

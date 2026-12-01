@@ -123,7 +123,7 @@ def compute_transform(markers, size=DEFAULT_SIZE, margin=0):
     return _transform_from_corners(_source_corners(markers), size, margin)
 
 
-class TransformStabilizer:
+def make_stabilizer(alpha=0.2, jump_threshold=20.0, size=DEFAULT_SIZE, margin=0):
     """Removes frame-to-frame jitter of the playground transform in a video.
 
     The four source corners (camera pixels) are smoothed with an exponential
@@ -132,40 +132,37 @@ class TransformStabilizer:
       the new corners are taken directly instead of being smoothed.
     - If a corner marker is hidden, the last smoothed corners are reused.
 
-    Usage:
-        stabilizer = TransformStabilizer()
+    Returns the stabilizer dict. Usage:
+        stabilizer = make_stabilizer()
         while ...:
             frame = analyse_frame(image, stabilizer=stabilizer)
     """
+    if not 0 < alpha <= 1:
+        raise ValueError("alpha must be in (0, 1]")
+    return {"alpha": float(alpha), "jump_threshold": float(jump_threshold),
+            "size": size, "margin": margin, "corners": None}
 
-    def __init__(self, alpha=0.2, jump_threshold=20.0, size=DEFAULT_SIZE, margin=0):
-        if not 0 < alpha <= 1:
-            raise ValueError("alpha must be in (0, 1]")
-        self.alpha = float(alpha)
-        self.jump_threshold = float(jump_threshold)
-        self.size = size
-        self.margin = margin
-        self.corners = None
 
-    def reset(self):
-        self.corners = None
+def reset_stabilizer(stabilizer):
+    stabilizer["corners"] = None
 
-    def update(self, markers):
-        """Feed the markers of a new frame, return the stabilized transform.
-        Raises ValueError only if no corners have ever been seen.
-        """
-        try:
-            new = _source_corners(markers)
-        except ValueError:
-            if self.corners is None:
-                raise
+
+def update_stabilizer(stabilizer, markers):
+    """Feed the markers of a new frame, return the stabilized transform.
+    Raises ValueError only if no corners have ever been seen.
+    """
+    corners = stabilizer["corners"]
+    try:
+        new = _source_corners(markers)
+    except ValueError:
+        if corners is None:
+            raise
+    else:
+        if corners is None or np.max(np.linalg.norm(new - corners, axis=1)) > stabilizer["jump_threshold"]:
+            stabilizer["corners"] = new
         else:
-            if (self.corners is None
-                    or np.max(np.linalg.norm(new - self.corners, axis=1)) > self.jump_threshold):
-                self.corners = new
-            else:
-                self.corners = (1 - self.alpha) * self.corners + self.alpha * new
-        return _transform_from_corners(self.corners, self.size, self.margin)
+            stabilizer["corners"] = (1 - stabilizer["alpha"]) * corners + stabilizer["alpha"] * new
+    return _transform_from_corners(stabilizer["corners"], stabilizer["size"], stabilizer["margin"])
 
 
 def camera_position(transform, image_shape):

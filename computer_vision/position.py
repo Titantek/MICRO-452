@@ -1,12 +1,10 @@
 """Positions on the playground: Thymio / goal pose and black obstacles."""
 
-from dataclasses import dataclass, field
-
 import cv2
 import numpy as np
 
 from .transform import (CORNER_IDS, DEFAULT_SIZE, PLAYGROUND_MM, camera_position, compute_transform,
-                        correct_height, detect_markers, to_playground, warp_playground)
+                        correct_height, detect_markers, to_playground, update_stabilizer, warp_playground)
 
 THYMIO_ID = 4
 GOAL_ID = 5
@@ -14,22 +12,19 @@ THYMIO_MARKER_HEIGHT_MM = 50     # the ArUco on top of the Thymio is ~5 cm above
 ALL_MARKER_IDS = (*CORNER_IDS, THYMIO_ID, GOAL_ID)
 
 
-@dataclass
-class Obstacle:
-    corners: np.ndarray      # (N, 2) int polygon in playground pixels (usually 4 corners)
-    center: tuple            # (x, y) centroid in playground pixels
-    area: float              # pixels^2
-
-
-@dataclass
-class Frame:
-    warped: np.ndarray                   # top view (BGR)
-    transform: np.ndarray                # 3x3 camera -> playground
-    thymio: tuple = None                 # (x, y, theta) or None if not visible
-    goal: tuple = None                   # (x, y, theta) or None if not visible
-    obstacles: list = field(default_factory=list)
-    markers: dict = field(default_factory=dict)   # raw detections, camera pixels
-    camera: tuple = None                 # (nadir (x, y), height) in playground pixels, or None
+# An obstacle is a dict:
+#     "corners" : (N, 2) int polygon in playground pixels (usually 4 corners)
+#     "center"  : (x, y) centroid in playground pixels
+#     "area"    : pixels^2
+#
+# A frame (result of analyse_frame) is a dict:
+#     "warped"    : top view (BGR)
+#     "transform" : 3x3 camera -> playground
+#     "thymio"    : (x, y, theta) or None if not visible
+#     "goal"      : (x, y, theta) or None if not visible
+#     "obstacles" : list of obstacle dicts
+#     "markers"   : raw detections, camera pixels
+#     "camera"    : (nadir (x, y), height) in playground pixels, or None
 
 
 def marker_pose(markers, transform, marker_id, heading_offset=0.0, camera=None, height=0.0):
@@ -103,8 +98,8 @@ def detect_obstacles(warped_image, ignore_mask=None, min_area=2000):
         corners = cv2.approxPolyDP(hull, 0.02 * cv2.arcLength(hull, True), True).reshape(-1, 2)
         moments = cv2.moments(contour)
         center = (moments["m10"] / moments["m00"], moments["m01"] / moments["m00"])
-        obstacles.append(Obstacle(corners=corners, center=center, area=area))
-    obstacles.sort(key=lambda o: (o.center[1], o.center[0]))
+        obstacles.append({"corners": corners, "center": center, "area": area})
+    obstacles.sort(key=lambda o: (o["center"][1], o["center"][0]))
     return obstacles
 
 
@@ -112,10 +107,10 @@ def analyse_frame(camera_image, size=DEFAULT_SIZE, previous_transform=None,
                   heading_offset=0.0, find_obstacles=True, stabilizer=None,
                   thymio_height_mm=THYMIO_MARKER_HEIGHT_MM, marker_ids=ALL_MARKER_IDS, roi=None,
                   camera=None):
-    """Full pipeline on one camera image -> Frame.
+    """Full pipeline on one camera image -> frame dict (see the top of this file).
 
     Markers are detected once and reused for the transform, the poses and the mask.
-    If `stabilizer` (a TransformStabilizer) is given, it provides a smoothed transform
+    If `stabilizer` (from make_stabilizer()) is given, it provides a smoothed transform
     (for video) and handles hidden corner markers itself; `previous_transform` is then
     ignored. Otherwise, if a corner marker is hidden and `previous_transform` is given,
     that transform is reused instead of failing; else ValueError is raised.
@@ -127,8 +122,8 @@ def analyse_frame(camera_image, size=DEFAULT_SIZE, previous_transform=None,
     """
     markers = detect_markers(camera_image, marker_ids, roi)
     if stabilizer is not None:
-        stabilizer.size = size
-        transform = stabilizer.update(markers)
+        stabilizer["size"] = size
+        transform = update_stabilizer(stabilizer, markers)
     else:
         try:
             transform = compute_transform(markers, size)
@@ -141,13 +136,13 @@ def analyse_frame(camera_image, size=DEFAULT_SIZE, previous_transform=None,
         camera = camera_position(transform, camera_image.shape)
     warped = warp_playground(camera_image, transform, size)
     obstacles = detect_obstacles(warped, aruco_mask(markers, transform, size)) if find_obstacles else []
-    return Frame(
-        warped=warped,
-        transform=transform,
-        thymio=marker_pose(markers, transform, THYMIO_ID, heading_offset,
-                           camera, thymio_height_px(size, thymio_height_mm)),
-        goal=marker_pose(markers, transform, GOAL_ID),
-        obstacles=obstacles,
-        markers=markers,
-        camera=camera,
-    )
+    return {
+        "warped": warped,
+        "transform": transform,
+        "thymio": marker_pose(markers, transform, THYMIO_ID, heading_offset,
+                              camera, thymio_height_px(size, thymio_height_mm)),
+        "goal": marker_pose(markers, transform, GOAL_ID),
+        "obstacles": obstacles,
+        "markers": markers,
+        "camera": camera,
+    }

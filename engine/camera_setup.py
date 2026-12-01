@@ -5,7 +5,7 @@ import time
 import cv2
 import numpy as np
 
-from computer_vision import ALL_MARKER_IDS, detect_markers
+from computer_vision import ALL_MARKER_IDS, detect_markers, read_frame
 
 WINDOW = "Camera setup"
 GREEN, RED, WHITE, BLACK = (0, 200, 0), (0, 0, 255), (255, 255, 255), (0, 0, 0)
@@ -136,7 +136,7 @@ def wait_for_markers(camera, seconds=10.0, required=ALL_MARKER_IDS, stable_frame
     cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
     try:
         while True:
-            image = camera.read()
+            image = read_frame(camera)
             markers = detect_markers(image, required)
             all_seen = all(i in markers for i in required)
             streak = streak + 1 if all_seen else 0
