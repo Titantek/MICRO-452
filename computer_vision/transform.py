@@ -11,7 +11,7 @@ import numpy as np
 
 ARUCO_DICTIONARY = cv2.aruco.DICT_6X6_250
 CORNER_IDS = (0, 1, 2, 3)        # top-left, top-right, bottom-right, bottom-left
-DEFAULT_SIZE = (1500, 1000)      # (width, height) of the top view in pixels
+DEFAULT_SIZE = (1188, 840)      # (width, height) of the top view in pixels
 
 
 def _detector_parameters(threshold_constant):
