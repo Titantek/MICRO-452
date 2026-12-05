@@ -1,9 +1,11 @@
 """Live multi-view window of the main loop (OpenCV, BGR).
 
-Two panels side by side:
+Four panels in a 2 x 2 grid:
     1. raw camera image : detected ArUco markers and the playground outline
     2. top view          : runner.draw_run() without the global path: transformed image with the
                            poses and the Kalman uncertainty on top (runner.draw_uncertainty)
+    3. top view          : runner.draw_run() with the global path and the target waypoint
+    4. status            : state, motors, Kalman pose and uncertainty as text
 """
 
 import cv2
@@ -62,34 +64,77 @@ def screen_size(default=(1600, 900)):
         return default
 
 
-def compose(panels, titles, fit, title_height=30):
-    """Panels side by side at the same height, each with its title in a strip above it, as large
-    as possible inside `fit` = (width, height)."""
-    fit_width, fit_height = fit
-    ratios = [p.shape[1] / p.shape[0] for p in panels]
-    height = max(int(min(fit_height - title_height, fit_width / sum(ratios))), 50)
-    columns = []
-    for panel, ratio, title in zip(panels, ratios, titles):
-        panel = cv2.resize(panel, (max(int(round(ratio * height)), 1), height), interpolation=cv2.INTER_AREA)
-        strip = np.full((title_height, panel.shape[1], 3), 255, np.uint8)
+def _fit_into(panel, width, height, background=(40, 40, 40)):
+    """Panel scaled to fit (width, height), keeping its proportions, centred on a background."""
+    factor = min(width / panel.shape[1], height / panel.shape[0])
+    new_size = (max(int(panel.shape[1] * factor), 1), max(int(panel.shape[0] * factor), 1))
+    resized = cv2.resize(panel, new_size, interpolation=cv2.INTER_AREA)
+    cell = np.full((height, width, 3), background, np.uint8)
+    x, y = (width - new_size[0]) // 2, (height - new_size[1]) // 2
+    cell[y:y + new_size[1], x:x + new_size[0]] = resized
+    return cell
+
+
+def compose(panels, titles, fit, columns=2, title_height=30):
+    """Panels in a grid (`columns` per row), each in an equal cell with its title in a strip above,
+    filling `fit` = (width, height)."""
+    rows = -(-len(panels) // columns)
+    cell_width = max(int(fit[0] // columns), 50)
+    cell_height = max(int(fit[1] // rows) - title_height, 50)
+    cells = []
+    for panel, title in zip(panels, titles):
+        strip = np.full((title_height, cell_width, 3), 255, np.uint8)
         _title(strip, title)
-        columns.append(np.vstack([strip, panel]))
-    return np.hstack(columns)
+        cells.append(np.vstack([strip, _fit_into(panel, cell_width, cell_height)]))
+    while len(cells) % columns:
+        cells.append(np.full_like(cells[0], 40))
+    return np.vstack([np.hstack(cells[i:i + columns]) for i in range(0, len(cells), columns)])
+
+
+def with_blocked_area(warped, blocked, color=(0, 165, 255), alpha=0.35):
+    """Copy of the top view with the planner's blocked cells tinted orange (as nav.draw_navigation)."""
+    if blocked is None:
+        return warped
+    height, width = warped.shape[:2]
+    mask = cv2.resize(np.asarray(blocked, np.uint8), (width, height), interpolation=cv2.INTER_NEAREST).astype(bool)
+    image = warped.copy()
+    image[mask] = ((1 - alpha) * image[mask] + alpha * np.array(color)).astype(np.uint8)
+    return image
+
+
+def draw_info(lines, size):
+    """Text panel (dark background), one entry of `lines` per line."""
+    width, height = size
+    image = np.full((height, width, 3), 30, np.uint8)
+    font_scale = width / 1100
+    step = int(48 * font_scale) + 8
+    y = step
+    for line in lines:
+        cv2.putText(image, line, (20, y), cv2.FONT_HERSHEY_SIMPLEX, font_scale, WHITE, 2, cv2.LINE_AA)
+        y += step
+    return image
 
 
 def draw_views(camera_image, frame, transform, warped, scale, waypoints, log, camera_pose, estimate, covariance,
-               target, state, goal_distance, kidnapped=False, note="", fit=(1600, 900)):
-    """The full live window: raw camera | runner.draw_run() top view with the Kalman uncertainty.
-    fit: (width, height) the whole image must fit in (the window size)."""
+               target, state, goal_distance, kidnapped=False, note="", fit=(1600, 900), info=(), blocked=None):
+    """The full live window, 2 x 2:
+        1. raw camera            | 2. top view + Kalman uncertainty (runner.draw_run, no path)
+        3. top view + global path | 4. status (`info` lines)
+    fit: (width, height) the whole image must fit in (the window size).
+    blocked: occupancy grid of the planner (grid["occupied"]): shown in orange on view 3, the area the
+    robot centre must stay out of (the rest is the safe zone)."""
     from .runner import draw_run            # here: runner imports this module
     size = warped.shape[1::-1]
     markers = frame["markers"] if frame is not None else None
     note = f"{note} | q: stop" if note else "q: stop"
     panels = [draw_raw(camera_image, markers, transform, size),
               draw_run(warped, scale, waypoints, camera_pose, estimate, target, state, goal_distance, note,
-                       P=covariance, max_width=None, show_path=False)]
+                       P=covariance, max_width=None, show_path=False),
+              draw_run(with_blocked_area(warped, blocked), scale, waypoints, camera_pose, estimate, target, state,
+                       goal_distance, note, P=None, max_width=None, show_path=True),
+              draw_info(list(info) or ["waiting for the first camera measurement"], size)]
     titles = ["1. Camera image" + ("" if camera_image is None else f" ({len(markers or {})} markers)"),
-              "2. Top view + uncertainty"]
+              "2. Top view + uncertainty", "3. Top view + global path + safe zone", "4. Status"]
     return compose(panels, titles, fit)
 
 

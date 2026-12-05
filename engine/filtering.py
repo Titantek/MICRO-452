@@ -11,7 +11,7 @@ import numpy as np
 # ------------------------------------------------------------------
 # Global variables (Filtering.ipynb)
 # ------------------------------------------------------------------
-WHEEL_SEPARATION = 95
+WHEEL_SEPARATION = 94
 SPEED_CONV_FACTOR = 0.3452 # mm/s per Thymio speed unit
 # 1 top-view pixel = 1 mm (DEFAULT_SIZE in computer_vision/transform.py), the runner converts to mm.
 TS = 0.1
