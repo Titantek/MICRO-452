@@ -5,7 +5,7 @@ connect_thymio() returns (client, node); the other functions take them as argume
 
 import asyncio
 
-THYMIO_VARIABLES = {"prox.horizontal", "motor.left.speed", "motor.right.speed"}
+THYMIO_VARIABLES = {"prox.horizontal", "prox.ground.delta", "motor.left.speed", "motor.right.speed"}
 
 
 # Aseba program loaded on the robot: switches the LEDs on the top of the Thymio off (RGB top light,
@@ -55,6 +55,12 @@ def read_prox(node):
 def read_wheel_speeds(node):
     """Measured (left, right) wheel speeds in Thymio units."""
     return node.var["motor.left.speed"][0], node.var["motor.right.speed"][0]
+
+
+def read_ground(node):
+    """Two ground sensors (left, right), prox.ground.delta: light reflected by the floor (ambient light
+    removed). High on white paper, lower on dark floor, ~0 when nothing is below (robot lifted)."""
+    return tuple(int(v) for v in node.var["prox.ground.delta"][:2])
 
 
 async def set_motors(node, left, right):

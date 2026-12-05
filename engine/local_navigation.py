@@ -48,7 +48,7 @@ clearance_duration = 2.5  # seconds
 clearance_speed = 70
 
 # --- Waypoint selection after clearance ---
-lookahead_steps = 3
+lookahead_steps = 10
 
 # --- State machine ---
 GOAL_TRACKING = 0

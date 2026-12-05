@@ -22,12 +22,13 @@ DEFAULT_NAVIGATION_CONFIG = {
     "camera_height_m": 1.5,
     # (x, y) floor point below the camera, metres from the top-left corner. None = playground centre.
     "camera_nadir_m": None,
-    # Extra room for the other tracking / localization errors.
-    "safety_margin_m": 0.01,
+    # Extra room for the other tracking / localization errors (was 0.01, reduced: the parallax
+    # margin is already a worst case).
+    "safety_margin_m": 0.0,
     # Distance kept between the robot centre and the playground edges, before the parallax margin.
     # The edges are only the paper border (no wall), so this can be smaller than the obstacle
-    # clearance: 0.065 = half the Thymio width (6 cm) + 5 mm. None = same as the obstacles.
-    "edge_clearance_m": 0.065,
+    # clearance: 0.055 = half the real Thymio width (11 cm). None = same as the obstacles.
+    "edge_clearance_m": 0.055,
     "smoothing_radius_m": 0.04,
     "waypoint_spacing_m": 0.01,
 }

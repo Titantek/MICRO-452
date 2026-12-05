@@ -17,7 +17,6 @@ DEFAULT_CONFIG = {
     "obstacle_margin": 20,          # gray levels above the darkest spot still counted as obstacle
 
     # --- Main loop (period = filtering.TS) ---
-    "max_duration_s": 180.0,        # safety stop
     "view_fraction": 0.9,           # live window (raw | top view | filter) opens at this share of the screen;
                                     # it can then be resized with the mouse
     "full_detection_every": 10,     # look for every marker each N frames, else only the Thymio
@@ -25,8 +24,10 @@ DEFAULT_CONFIG = {
 
     # --- Link between global and local navigation ---
     "lookahead_mm": 60.0,           # steer to the first waypoint farther than this
-    "goal_moved_mm": 50.0,          # replan if the goal marker moved more than this
-    "replan_after_avoidance": True, # new global path when the clearance phase ends
+
+    # --- Kidnapping (Thymio ground sensors, prox.ground.delta) ---
+    "kidnap_ground_threshold": 50,  # both ground sensors below this = no floor seen = robot lifted: motors stopped
+    "kidnap_ground_s": 1.0,         # resume after the floor is seen again for this long (and the marker seen)
 }
 
 
