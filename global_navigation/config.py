@@ -27,8 +27,9 @@ DEFAULT_NAVIGATION_CONFIG = {
     "safety_margin_m": 0.0,
     # Distance kept between the robot centre and the playground edges, before the parallax margin.
     # The edges are only the paper border (no wall), so this can be smaller than the obstacle
-    # clearance: 0.055 = half the real Thymio width (11 cm). None = same as the obstacles.
-    "edge_clearance_m": 0.055,
+    # clearance. Was 0.055 (half the real Thymio width) = 8.0 cm in total with the parallax margin;
+    # halved to 4.0 cm in total: 0.015 + 0.025 parallax. None = same as the obstacles.
+    "edge_clearance_m": 0.015,
     "smoothing_radius_m": 0.04,
     "waypoint_spacing_m": 0.01,
 }

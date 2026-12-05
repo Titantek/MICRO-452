@@ -35,7 +35,7 @@ max_speed = 150
 angle_threshold = np.deg2rad(25)
 
 # Distance to the final goal required to consider it reached
-goal_tolerance = 35  # pixels
+goal_tolerance = 10  # mm: stop when the Thymio marker overlaps the goal marker
 
 # --- Obstacle avoidance ---
 obstThrL = 700
@@ -45,7 +45,7 @@ obstSpeedGain = [6, 4, -2, -6, -8]
 
 # --- Clearance ---
 clearance_duration = 2.5  # seconds
-clearance_speed = 70
+clearance_speed = speed0
 
 # --- Waypoint selection after clearance ---
 lookahead_steps = 10
@@ -285,13 +285,9 @@ def motor_commands(
 
         else:
 
-            # Reduce speed near final goal
-            forward_speed = (
-                speed0 if distance > 100 else 40
-            )
-
-            spLeft = forward_speed + correction
-            spRight = forward_speed - correction
+            # Same speed up to the goal (no slow-down)
+            spLeft = speed0 + correction
+            spRight = speed0 - correction
 
     elif state == OBSTACLE_AVOIDANCE:
 

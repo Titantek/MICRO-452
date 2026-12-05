@@ -12,7 +12,7 @@ import numpy as np
 # Global variables (Filtering.ipynb)
 # ------------------------------------------------------------------
 WHEEL_SEPARATION = 94
-SPEED_CONV_FACTOR = 0.3452 # mm/s per Thymio speed unit
+SPEED_CONV_FACTOR = (271/(12.09-2.94))/90 # mm/s per Thymio speed unit
 # 1 top-view pixel = 1 mm (DEFAULT_SIZE in computer_vision/transform.py), the runner converts to mm.
 TS = 0.1
 POS_ERR_KIDNAP = 100
@@ -20,15 +20,15 @@ THETA_ERR_KIDNAP = 0.1
 KIDNAP_DETECTION = False   # disabled for now: every camera measurement goes through the normal update
 
 Q_FILTER = np.diag([
-    0.66**2,   # x process variance: mm^2
-    0.90**2,   # y process variance: mm^2
-    0.0162**2,   # heading process variance: rad^2 (0.93 deg std)
+    9.69030282e-03,   # x process variance: mm^2
+    2.69227821e-02,   # y process variance: mm^2
+    2.86146453e-06,   # heading process variance: rad^2 (0.93 deg std)
 ])
 
 R_FILTER = np.diag([
-    0.50**2,   # camera x variance: mm^2
-    0.50**2,   # camera y variance: mm^2
-    0.0052**2,   # camera heading variance: rad^2 (0.30 deg std)
+    0.30**2,   # camera x variance: mm^2
+    0.47**2,   # camera y variance: mm^2
+    0.009075712**2,   # camera heading variance: rad^2 (0.30 deg std)
 ])
 
 
