@@ -25,10 +25,9 @@ DEFAULT_CONFIG = {
     # --- Link between global and local navigation ---
     "lookahead_mm": 60.0,           # steer to the first waypoint farther than this
 
-    # --- Kidnapping (Thymio accelerometer, z axis; ~22 units = 1 g) ---
-    "kidnap_acc_threshold": 6,      # |acc z - rest value| above this = robot lifted: motors stopped
-    "kidnap_still_acc": 2,          # |acc z - rest value| below this counts as "no acceleration"
-    "kidnap_still_s": 3.0,          # resume after this long without acceleration (and the marker seen)
+    # --- Kidnapping (Thymio ground sensors, prox.ground.delta) ---
+    "kidnap_ground_threshold": 50,  # both ground sensors below this = no floor seen = robot lifted: motors stopped
+    "kidnap_ground_s": 1.0,         # resume after the floor is seen again for this long (and the marker seen)
 }
 
 

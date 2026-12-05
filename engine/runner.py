@@ -12,7 +12,7 @@ import global_navigation as nav
 from . import local_navigation as local
 from .filtering import TS, initial_state, kalman_filter
 from .run_view import LiveWindow, draw_views
-from .thymio import poll, read_acc, read_prox, read_wheel_speeds, set_motors, stop_motors, wait
+from .thymio import poll, read_ground, read_prox, read_wheel_speeds, set_motors, stop_motors, wait
 
 WINDOW = "Thymio navigation"
 
@@ -71,8 +71,8 @@ class _GridInMm:
 
 
 def rejoin_index(pose, waypoints, index, grid):
-    """Waypoint to rejoin after an obstacle avoidance or a kidnapping, on the SAME global path
-    (the global path is planned once and never replanned):
+    """Waypoint to rejoin after an obstacle avoidance on the SAME global path (no replanning; after a
+    kidnapping the path is replanned, this is only the fallback if that fails):
     local.select_waypoint_after_clearance() = closest remaining waypoint + lookahead_steps, the first
     one reachable in a straight line without crossing a known obstacle zone. If none is (the robot is
     often inside the safe-zone border after avoiding), the closest remaining waypoint + lookahead_steps."""
@@ -215,7 +215,7 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
     move the robot by hand to test the tracking).
     Runs until the goal is reached or 'q' is pressed / the window is closed (no time limit;
     with show=False, interrupt the kernel to stop: the motors are still stopped).
-    Returns a list of dicts: t, camera, estimate, state, command, kidnapped, acc_z.
+    Returns a list of dicts: t, camera, estimate, state, command, kidnapped, ground.
     """
     c = config
     client, node = thymio if thymio is not None else (None, None)
@@ -250,9 +250,8 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
             camera_image, frame, transform, warped, scale, waypoints, log, camera_pose, estimate, covariance,
             target, state, distance, kidnapped, note, window.size(), info, blocked))
 
-    # Kidnapping from the accelerometer z axis
-    acc_rest = None                       # z value at rest, read at the start (robot not moving yet)
-    lifted, still_since, acc_z = False, None, None
+    # Kidnapping from the ground sensors
+    lifted, floor_since, ground = False, None, None
 
     start = time.monotonic()
     iteration = 0
@@ -275,33 +274,34 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
             else:
                 speed, obst = (0, 0), [0] * 5
 
-            # 2b. Kidnapping (accelerometer z): lifted -> motors stopped until the robot has had no
-            # acceleration for kidnap_still_s and the camera sees it again, then relocalize and rejoin the path.
+            # 2b. Kidnapping (ground sensors): no floor under both sensors -> robot lifted, motors stopped
+            # until the floor has been seen again for kidnap_ground_s and the camera sees the robot,
+            # then relocalize at the camera pose and recompute the global path.
             resumed = False
             if node is not None:
-                acc_z = read_acc(node)[2]
-                if acc_rest is None:
-                    acc_rest = acc_z
-                deviation = abs(acc_z - acc_rest)
-                if localized and not lifted and deviation > c["kidnap_acc_threshold"]:
-                    lifted, still_since = True, None
+                ground = read_ground(node)
+                on_floor = max(ground) >= c["kidnap_ground_threshold"]
+                if localized and not lifted and not on_floor:
+                    lifted, floor_since = True, None
                     await stop_motors(node)
-                    log_event(start, f"Kidnapping: acc z {acc_z} (rest {acc_rest}), motors stopped", verbose)
+                    log_event(start, f"Kidnapping: ground sensors {ground}, no floor -> motors stopped", verbose)
                 if lifted:
                     now = time.monotonic()
-                    still_since = (still_since or now) if deviation <= c["kidnap_still_acc"] else None
-                    still_for = now - still_since if still_since is not None else 0.0
-                    if still_for >= c["kidnap_still_s"] and cv_position is not None:
+                    floor_since = (floor_since or now) if on_floor else None
+                    floor_for = now - floor_since if floor_since is not None else 0.0
+                    if floor_for >= c["kidnap_ground_s"] and cv_position is not None:
                         lifted, resumed = False, True
                         x_est, P_est = np.asarray(cv_position, dtype=float).reshape(3, 1), initial_state()[1]
                     else:
-                        note = (f"KIDNAPPED: no acceleration for {still_for:.1f} / {c['kidnap_still_s']:.0f} s"
+                        note = ("KIDNAPPED: " + (f"on the floor for {floor_for:.1f} / {c['kidnap_ground_s']:.1f} s"
+                                                 if on_floor else "lifted (no floor)")
                                 + ("" if cv_position is not None else " | Thymio not seen"))
                         if verbose:
-                            status.update(f"{note} | acc z {acc_z} (rest {acc_rest})")
+                            status.update(f"{note} | ground {ground}")
                         if view(camera_image, frame, cv_position, None, None, None, None, note=note,
-                                info=["KIDNAPPED - motors stopped", f"acc z {acc_z} (rest {acc_rest})",
-                                      f"no acceleration for {still_for:.1f} / {c['kidnap_still_s']:.0f} s",
+                                info=["KIDNAPPED - motors stopped", f"Ground sensors: {ground}",
+                                      f"on the floor for {floor_for:.1f} / {c['kidnap_ground_s']:.1f} s"
+                                      if on_floor else "No floor seen (lifted)",
                                       "Thymio seen" if cv_position is not None else "Thymio NOT seen"]):
                             log_event(start, "Stopped by user", verbose)
                             break
@@ -326,12 +326,19 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
             theta = float(np.arctan2(np.sin(theta), np.cos(theta)))
             pose = np.array([x, y, theta])
             if kidnapped:
-                # Same global path: rejoin it from wherever the robot was put down (search the whole
-                # path, the robot may have been moved backwards)
+                # Recompute the global path from where the robot was put down (same obstacles and goal
+                # as the setup frame). If no path exists from there (e.g. put down inside the safe-zone
+                # border), fall back to rejoining the old path (search all of it: may have moved backwards).
                 state, clearance_start = local.INITIAL_STATE, None
-                target_index = rejoin_index(pose, waypoints, 0, grid)
-                log_event(start, f"Kidnapping over, position reset to the camera: rejoining waypoint "
-                                 f"{target_index + 1}/{len(waypoints)}", verbose)
+                try:
+                    _, waypoints = plan_from(setup_frame, pose_to_px(pose, scale), nav_config)
+                    target_index = 0
+                    log_event(start, f"Kidnapping over, position reset to the camera: new global path "
+                                     f"with {len(waypoints)} waypoints", verbose)
+                except ValueError as error:
+                    target_index = rejoin_index(pose, waypoints, 0, grid)
+                    log_event(start, f"Kidnapping over, no new path ({error}): rejoining waypoint "
+                                     f"{target_index + 1}/{len(waypoints)} of the old path", verbose)
 
             # Stop when goal is reached
             distance = float(np.hypot(*(waypoints[-1] - pose[:2])))
@@ -361,7 +368,7 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
                 "state": state,
                 "command": (spLeft, spRight),
                 "kidnapped": kidnapped,
-                "acc_z": acc_z,
+                "ground": ground,
             })
             if state != previous_state:
                 log_event(start, f"State changed to {state}: {local.state_names[state]}", verbose)
@@ -369,7 +376,7 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
             info = [f"State: {local.state_names[state]}",
                     f"Goal distance: {distance:.0f} mm | waypoint {target_index + 1}/{len(waypoints)}",
                     f"Motors: left {spLeft}, right {spRight}",
-                    f"Prox: {obst}",
+                    f"Prox: {obst} | Ground: {ground}",
                     *kalman_status(pose, P_est, cv_position).split(" | "),
                     f"Time: {time.monotonic() - start:.1f} s"]
             if verbose:
