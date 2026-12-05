@@ -12,9 +12,14 @@ DEFAULT_CONFIG = {
     "max_camera_index": 8,          # indices 0 .. max_camera_index-1 are probed
     "align_seconds": 10.0,          # countdown to put every marker in the frame
     "stable_frames": 3,             # all markers must be seen on this many frames in a row
+    "obstacle_threshold": 120,      # gray level (0-255) for the obstacles; "auto" = darkest spot of the
+                                    # top view + obstacle_margin; None = Otsu
+    "obstacle_margin": 20,          # gray levels above the darkest spot still counted as obstacle
 
     # --- Main loop (period = filtering.TS) ---
     "max_duration_s": 180.0,        # safety stop
+    "view_fraction": 0.9,           # live window (raw | top view | filter) opens at this share of the screen;
+                                    # it can then be resized with the mouse
     "full_detection_every": 10,     # look for every marker each N frames, else only the Thymio
     "heading_offset": 0.0,          # rad, if the Thymio front is not the marker's top edge
 

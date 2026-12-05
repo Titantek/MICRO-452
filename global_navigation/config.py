@@ -4,7 +4,7 @@ The navigation config is a dict: make_navigation_config(resolution_m=0.01) retur
 with some values changed.
 """
 
-from math import isfinite
+from math import hypot, isfinite, sqrt
 
 DEFAULT_NAVIGATION_CONFIG = {
     # Playground = 4 x 4 A4 sheets (297 x 210 mm each) minus 1 cm per side length,
@@ -12,19 +12,57 @@ DEFAULT_NAVIGATION_CONFIG = {
     "arena_width_m": 4 * 0.297 - 0.01,     # 1.178 m
     "arena_height_m": 4 * 0.210 - 0.01,    # 0.830 m
     "resolution_m": 0.005,
-    # Thymio footprint is 11 x 11 cm: radius = half-diagonal = 0.055 * sqrt(2) from the marker centre.
-    "robot_radius_m": 0.078,
-    # Extra room for tracking / localization errors. The Thymio position is corrected for
-    # its 5 cm marker height (computer_vision.correct_height), so 1 cm is enough.
+    # Thymio size. Real width 11 cm, 12 cm used for some room. The footprint is taken as a
+    # width x width square around the marker centre: radius = half-diagonal (see robot_radius_m()).
+    "robot_width_m": 0.12,
+    # Height of the ArUco on top of the Thymio. The camera sees it shifted away from the point
+    # below the camera by up to parallax_margin_m(), which is added to every clearance.
+    "robot_height_m": 0.05,
+    # Camera lens height above the floor (tape measure), for the parallax margin. None = no margin.
+    "camera_height_m": 1.5,
+    # (x, y) floor point below the camera, metres from the top-left corner. None = playground centre.
+    "camera_nadir_m": None,
+    # Extra room for the other tracking / localization errors.
     "safety_margin_m": 0.01,
+    # Distance kept between the robot centre and the playground edges, before the parallax margin.
+    # The edges are only the paper border (no wall), so this can be smaller than the obstacle
+    # clearance: 0.065 = half the Thymio width (6 cm) + 5 mm. None = same as the obstacles.
+    "edge_clearance_m": 0.065,
     "smoothing_radius_m": 0.04,
     "waypoint_spacing_m": 0.01,
 }
 
 
+def robot_radius_m(config):
+    """Half-diagonal of the width x width footprint: the farthest robot point from the marker centre."""
+    return config["robot_width_m"] / 2 * sqrt(2)
+
+
+def parallax_margin_m(config):
+    """Worst-case position error of the raised marker (robot_height_m) seen from the camera.
+
+    A point at height h, horizontal distance d from the point below the camera (height H), is seen
+    on the floor at d * H / (H - h): error = d * h / (H - h). d = farthest playground corner from
+    the camera nadir. 0 if camera_height_m is None.
+    """
+    camera_height, height = config["camera_height_m"], config["robot_height_m"]
+    if camera_height is None or height <= 0:
+        return 0.0
+    width, depth = config["arena_width_m"], config["arena_height_m"]
+    nx, ny = config["camera_nadir_m"] if config["camera_nadir_m"] is not None else (width / 2, depth / 2)
+    distance = max(hypot(cx - nx, cy - ny) for cx in (0, width) for cy in (0, depth))
+    return distance * height / (camera_height - height)
+
+
 def clearance_m(config):
-    """Distance kept between the robot centre and the obstacles / arena edges."""
-    return config["robot_radius_m"] + config["safety_margin_m"]
+    """Distance kept between the robot centre and the obstacles."""
+    return robot_radius_m(config) + config["safety_margin_m"] + parallax_margin_m(config)
+
+
+def edge_clearance_m(config):
+    """Distance kept between the robot centre and the playground edges."""
+    edge = config.get("edge_clearance_m")
+    return clearance_m(config) if edge is None else edge + parallax_margin_m(config)
 
 
 def check_navigation_config(config):
@@ -34,12 +72,16 @@ def check_navigation_config(config):
         config["resolution_m"],
         config["waypoint_spacing_m"],
     )
-    nonnegative = (config["robot_radius_m"], config["safety_margin_m"], config["smoothing_radius_m"])
+    nonnegative = (config["robot_width_m"], config["robot_height_m"], config["safety_margin_m"],
+                   config["smoothing_radius_m"], config["edge_clearance_m"] or 0.0)
 
     if any(not isfinite(v) or v <= 0 for v in positive):
         raise ValueError("Arena size, resolution and waypoint spacing must be positive")
     if any(not isfinite(v) or v < 0 for v in nonnegative):
-        raise ValueError("Robot radius, margin and smoothing must be nonnegative")
+        raise ValueError("Robot size, margins and smoothing must be nonnegative")
+    camera_height = config["camera_height_m"]
+    if camera_height is not None and (not isfinite(camera_height) or camera_height <= config["robot_height_m"]):
+        raise ValueError("camera_height_m must be higher than robot_height_m (or None)")
 
 
 def make_navigation_config(**overrides):

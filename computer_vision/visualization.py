@@ -24,7 +24,8 @@ def draw_label(image, text, anchor, align_right=False, below=True, color=RED):
 
 
 def draw_pose(image, pose, label, color, arrow_length=80):
-    """Dot + heading arrow + label for an (x, y, theta) pose. Does nothing if pose is None."""
+    """Dot + heading arrow + label for an (x, y, theta) pose. Does nothing if pose is None.
+    label None = no label (dot and arrow only)."""
     if pose is None:
         return
     x, y, theta = pose
@@ -32,6 +33,8 @@ def draw_pose(image, pose, label, color, arrow_length=80):
     tip = (int(round(x + arrow_length * np.cos(theta))), int(round(y + arrow_length * np.sin(theta))))
     cv2.circle(image, start, 8, color, -1)
     cv2.arrowedLine(image, start, tip, color, 4, cv2.LINE_AA, tipLength=0.3)
+    if label is None:
+        return
     draw_label(image, f"{label} ({x:.0f}, {y:.0f}, {np.degrees(theta):.0f} deg)",
                (start[0] + 15, start[1] + 50))
 

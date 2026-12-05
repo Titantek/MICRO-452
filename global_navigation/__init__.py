@@ -1,7 +1,8 @@
 """Functions used by navigation_demo.ipynb. The config, grid and plan are dicts."""
 
 
-from .config import DEFAULT_NAVIGATION_CONFIG, check_navigation_config, clearance_m, make_navigation_config
+from .config import (DEFAULT_NAVIGATION_CONFIG, check_navigation_config, clearance_m, edge_clearance_m,
+                     make_navigation_config, parallax_margin_m, robot_radius_m)
 from .map_utils import (
     build_grid,
     cell_size,

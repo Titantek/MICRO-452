@@ -12,28 +12,30 @@ import numpy as np
 # Global variables (Filtering.ipynb)
 # ------------------------------------------------------------------
 WHEEL_SEPARATION = 95
-SPEED_CONV_FACTOR = 0.3375 # mm/s per Thymio speed unit
+SPEED_CONV_FACTOR = 0.3452 # mm/s per Thymio speed unit
 # 1 top-view pixel = 1 mm (DEFAULT_SIZE in computer_vision/transform.py), the runner converts to mm.
 TS = 0.1
 POS_ERR_KIDNAP = 100
 THETA_ERR_KIDNAP = 0.1
+KIDNAP_DETECTION = False   # disabled for now: every camera measurement goes through the normal update
 
 Q_FILTER = np.diag([
-    5.0**2,       # x process variance: mm^2
-    5.0**2,       # y process variance: mm^2
-    0.05**2       # heading process variance: rad^2
+    0.66**2,   # x process variance: mm^2
+    0.90**2,   # y process variance: mm^2
+    0.0162**2,   # heading process variance: rad^2 (0.93 deg std)
 ])
 
 R_FILTER = np.diag([
-    2.0**2,       # camera x variance: mm^2
-    2.0**2,       # camera y variance: mm^2
-    0.02**2       # camera heading variance: rad^2
+    0.50**2,   # camera x variance: mm^2
+    0.50**2,   # camera y variance: mm^2
+    0.0052**2,   # camera heading variance: rad^2 (0.30 deg std)
 ])
 
 
 def initial_state():
     """Initial estimate of the notebook pipeline: x_est = 0, P_est = 1000 * I.
-    The first camera measurement is then detected as a 'kidnapping' and taken directly."""
+    The caller starts x_est at the first camera measurement (runner.run) instead, so this also works
+    with KIDNAP_DETECTION off."""
     return np.zeros((3, 1)), 1000 * np.eye(3)
 
 
@@ -101,7 +103,7 @@ def kalman_filter(cv_position, speed, x_est_prev, P_est_prev):
         position_error = np.linalg.norm(i[:2, 0])
         heading_error = abs(i[2, 0])
 
-        if position_error > POS_ERR_KIDNAP or heading_error > THETA_ERR_KIDNAP:  # Could also use accelerometer in thymio
+        if KIDNAP_DETECTION and (position_error > POS_ERR_KIDNAP or heading_error > THETA_ERR_KIDNAP):  # Could also use accelerometer in thymio
             kidnapped = True
             x_est = z
             P_est = 1000 * np.eye(3)
