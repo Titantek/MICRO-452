@@ -84,14 +84,15 @@ def log_event(start, message, verbose):
     if verbose:
         print(f"\n[{time.monotonic() - start:6.1f} s] {message}")
 
-
-def draw_run(warped, scale, waypoints, camera_pose, estimate, target, state, goal_distance, note):
+def draw_run(warped, scale, waypoints, camera_pose, estimate, target, state, goal_distance, note, P=None, magnify=1.0):
     image = warped.copy()
     path = np.round(points_to_px(waypoints, scale)).astype(np.int32)
     cv2.polylines(image, [path], False, (0, 180, 0), 3, cv2.LINE_AA)
     cv2.circle(image, tuple(np.round(points_to_px(waypoints[-1], scale)).astype(int)), 12, (0, 160, 0), -1)
     if target is not None:
         cv2.circle(image, tuple(np.round(points_to_px(target, scale)).astype(int)), 8, (0, 200, 255), -1)
+    if estimate is not None and P is not None:
+        draw_uncertainty(image, estimate, P, scale, magnify)
     if camera_pose is not None:
         vision.draw_pose(image, pose_to_px(camera_pose, scale), "camera", (255, 0, 0))
     if estimate is not None:
@@ -100,6 +101,39 @@ def draw_run(warped, scale, waypoints, camera_pose, estimate, target, state, goa
     vision.draw_label(image, text, (10, 10), color=(0, 0, 0))
     factor = min(1000 / image.shape[1], 1.0)
     return cv2.resize(image, None, fx=factor, fy=factor) if factor < 1 else image
+
+def draw_uncertainty(image, estimate, P, scale, magnify=1.0, wedge_mm=100):
+    """Overlay 95% position and heading uncertainty.
+
+    estimate: [x, y, theta] in mm, mm, rad
+    P:        3x3 state covariance in the same units
+    magnify:  enlarges the position ellipse only, for visibility
+    """
+    x, y, theta = np.asarray(estimate, dtype=float).ravel()[:3]
+    to_px = lambda pts: np.asarray(points_to_px(np.asarray(pts, dtype=float), scale), dtype=float)
+    colour = (200, 0, 200)
+
+    # Position ellipse (chi-square, 2 dof, 95% = 5.991)
+    vals, vecs = np.linalg.eigh(P[:2, :2])
+    axes = np.sqrt(5.991 * np.clip(vals, 0, None)) * magnify
+    a = np.linspace(0, 2 * np.pi, 60)
+    circle = np.stack([np.cos(a), np.sin(a)])
+    ellipse = np.array([x, y]) + (vecs @ (axes[:, None] * circle)).T
+    ellipse_px = np.round(to_px(ellipse)).astype(np.int32)
+
+    # Heading wedge (1 dof, 95% = 1.96 sigma)
+    half = min(1.96 * np.sqrt(max(P[2, 2], 0)), np.pi)
+    angles = np.linspace(theta - half, theta + half, 30)
+    arc = np.stack([x + wedge_mm * np.cos(angles), y + wedge_mm * np.sin(angles)], axis=1)
+    wedge_px = np.round(to_px(np.vstack([[x, y], arc]))).astype(np.int32)
+
+    # Semi-transparent fill, then solid outlines
+    overlay = image.copy()
+    cv2.fillPoly(overlay, [wedge_px], (0, 200, 255))
+    cv2.fillPoly(overlay, [ellipse_px], colour)
+    cv2.addWeighted(overlay, 0.3, image, 0.7, 0, dst=image)
+    cv2.polylines(image, [ellipse_px], True, colour, 2, cv2.LINE_AA)
+    cv2.polylines(image, [wedge_px], True, (0, 150, 220), 1, cv2.LINE_AA)
 
 
 def show_and_check_quit(image):
@@ -242,7 +276,7 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
             if show:
                 target = (x_goal, y_goal) if state == local.GOAL_TRACKING else None
                 note = "camera hidden" if cv_position is None else ""
-                image = draw_run(warped, scale, waypoints, cv_position, pose, target, state, distance, note)
+                image = draw_run(warped, scale, waypoints, cv_position, pose, target, state, distance, note, P=P_est, magnify=1)
                 if show_and_check_quit(image):
                     log_event(start, "Stopped by user", verbose)
                     break
