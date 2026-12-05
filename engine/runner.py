@@ -11,6 +11,7 @@ import global_navigation as nav
 
 from . import local_navigation as local
 from .filtering import TS, initial_state, kalman_filter
+from .run_view import LiveWindow, draw_views
 from .thymio import poll, read_prox, read_wheel_speeds, set_motors, stop_motors, wait
 
 WINDOW = "Thymio navigation"
@@ -80,29 +81,68 @@ def next_target_index(pose, waypoints, index, lookahead):
 # Display / logging
 # ------------------------------------------------------------------
 
+class StatusLine:
+    """One line of the notebook cell output, rewritten in place (IPython display), else a \\r line."""
+
+    def __init__(self):
+        self.handle = None
+        try:
+            from IPython import get_ipython
+            from IPython.display import Pretty, display
+            if get_ipython() is not None:
+                self.pretty = Pretty
+                self.handle = display(Pretty(""), display_id=True)
+        except ImportError:
+            pass
+
+    def update(self, text):
+        if self.handle is not None:
+            self.handle.update(self.pretty(text))
+        else:
+            print(f"\r{text}   ", end="")
+
+
+def kalman_status(pose, P, camera_pose):
+    """Kalman pose and 1-sigma uncertainty as text."""
+    sigma = np.sqrt(np.clip(np.diag(P), 0, None))
+    text = (f"Kalman: x {pose[0]:6.0f} mm, y {pose[1]:6.0f} mm, theta {np.degrees(pose[2]):6.1f} deg | "
+            f"sigma x {sigma[0]:5.1f} mm, y {sigma[1]:5.1f} mm, theta {np.degrees(sigma[2]):4.1f} deg")
+    if camera_pose is None:
+        return text + " | camera LOST"
+    return text + f" | camera - kalman {np.hypot(*(np.asarray(camera_pose[:2]) - pose[:2])):5.1f} mm"
+
+
 def log_event(start, message, verbose):
     if verbose:
         print(f"\n[{time.monotonic() - start:6.1f} s] {message}")
 
-def draw_run(warped, scale, waypoints, camera_pose, estimate, target, state, goal_distance, note, P=None, magnify=1.0):
+def draw_run(warped, scale, waypoints, camera_pose, estimate, target, state, goal_distance, note, P=None, magnify=5.0,
+             max_width=1000, show_path=True):
     image = warped.copy()
-    path = np.round(points_to_px(waypoints, scale)).astype(np.int32)
-    cv2.polylines(image, [path], False, (0, 180, 0), 3, cv2.LINE_AA)
-    cv2.circle(image, tuple(np.round(points_to_px(waypoints[-1], scale)).astype(int)), 12, (0, 160, 0), -1)
-    if target is not None:
-        cv2.circle(image, tuple(np.round(points_to_px(target, scale)).astype(int)), 8, (0, 200, 255), -1)
+    if show_path:   # global path, its end and the current target waypoint
+        path = np.round(points_to_px(waypoints, scale)).astype(np.int32)
+        cv2.polylines(image, [path], False, (0, 180, 0), 3, cv2.LINE_AA)
+        cv2.circle(image, tuple(np.round(points_to_px(waypoints[-1], scale)).astype(int)), 12, (0, 160, 0), -1)
+        if target is not None:
+            cv2.circle(image, tuple(np.round(points_to_px(target, scale)).astype(int)), 8, (0, 200, 255), -1)
+    # Poses without a moving caption (the numbers are in the notebook cell output), short arrows,
+    # then the uncertainty on top so the ellipse and the heading wedge are never hidden.
+    if camera_pose is not None:
+        vision.draw_pose(image, pose_to_px(camera_pose, scale), None, (255, 0, 0), arrow_length=50)
+    if estimate is not None:
+        vision.draw_pose(image, pose_to_px(estimate, scale), None, (200, 0, 200), arrow_length=50)
     if estimate is not None and P is not None:
         draw_uncertainty(image, estimate, P, scale, magnify)
-    if camera_pose is not None:
-        vision.draw_pose(image, pose_to_px(camera_pose, scale), "camera", (255, 0, 0))
-    if estimate is not None:
-        vision.draw_pose(image, pose_to_px(estimate, scale), "kalman", (200, 0, 200))
-    text = f"{local.state_names[state]} | goal {goal_distance:.0f} mm" + (f" | {note}" if note else "")
+    distance = "-" if goal_distance is None or not np.isfinite(goal_distance) else f"{goal_distance:.0f} mm"
+    text = (f"{local.state_names[state]} | goal {distance} | blue: camera, purple: kalman, ellipse x{magnify:g}"
+            + (f" | {note}" if note else ""))
     vision.draw_label(image, text, (10, 10), color=(0, 0, 0))
-    factor = min(1000 / image.shape[1], 1.0)
+    if max_width is None:
+        return image
+    factor = min(max_width / image.shape[1], 1.0)
     return cv2.resize(image, None, fx=factor, fy=factor) if factor < 1 else image
 
-def draw_uncertainty(image, estimate, P, scale, magnify=1.0, wedge_mm=100):
+def draw_uncertainty(image, estimate, P, scale, magnify=1.0, wedge_mm=150):
     """Overlay 95% position and heading uncertainty.
 
     estimate: [x, y, theta] in mm, mm, rad
@@ -133,24 +173,20 @@ def draw_uncertainty(image, estimate, P, scale, magnify=1.0, wedge_mm=100):
     cv2.fillPoly(overlay, [ellipse_px], colour)
     cv2.addWeighted(overlay, 0.3, image, 0.7, 0, dst=image)
     cv2.polylines(image, [ellipse_px], True, colour, 2, cv2.LINE_AA)
-    cv2.polylines(image, [wedge_px], True, (0, 150, 220), 1, cv2.LINE_AA)
-
-
-def show_and_check_quit(image):
-    """Show the image; True if 'q' was pressed."""
-    cv2.imshow(WINDOW, image)
-    return cv2.waitKey(1) & 0xFF == ord("q")
+    cv2.polylines(image, [wedge_px], True, (0, 150, 220), 2, cv2.LINE_AA)
 
 
 def read_camera_frame(camera, size, stabilizer, full, config):
-    """Analyse one camera image. Returns the frame dict, or None if the playground is not found."""
+    """Read and analyse one camera image. Returns (camera image, frame dict); the frame is None if
+    the playground is not found."""
     ids = vision.ALL_MARKER_IDS if full else (vision.THYMIO_ID,)
+    image = vision.read_frame(camera)
     try:
-        return vision.analyse_frame(vision.read_frame(camera), size=size, stabilizer=stabilizer,
-                                    find_obstacles=False, marker_ids=ids,
-                                    heading_offset=config["heading_offset"])
+        return image, vision.analyse_frame(image, size=size, stabilizer=stabilizer,
+                                           find_obstacles=False, marker_ids=ids,
+                                           heading_offset=config["heading_offset"])
     except ValueError:
-        return None
+        return image, None
 
 
 # ------------------------------------------------------------------
@@ -183,8 +219,16 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
     state, obstacle_encountered, clearance_start = local.INITIAL_STATE, False, None
     previous_state = None
     target_index = 0
-    warped = setup_frame["warped"]
+    warped, transform = setup_frame["warped"], setup_frame["transform"]
     log = []
+    window = LiveWindow(WINDOW, c["view_fraction"])
+    status = StatusLine() if verbose else None
+
+    def view(camera_image, frame, camera_pose, estimate, covariance, target, distance, kidnapped=False, note=""):
+        """Show the multi-view window (fitted to its current size); True if 'q' was pressed or it was closed."""
+        return show and window.show(draw_views(
+            camera_image, frame, transform, warped, scale, waypoints, log, camera_pose, estimate, covariance,
+            target, state, distance, kidnapped, note, window.size()))
 
     start = time.monotonic()
     iteration = 0
@@ -195,9 +239,9 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
             # 1. Vision: Thymio every frame, all markers every N frames (camera / goal moves)
             full = iteration % c["full_detection_every"] == 0
             iteration += 1
-            frame = read_camera_frame(camera, size, stabilizer, full, c)
+            camera_image, frame = read_camera_frame(camera, size, stabilizer, full, c)
             if frame is not None:
-                warped = frame["warped"]
+                warped, transform = frame["warped"], frame["transform"]
             cv_position = pose_to_mm(frame["thymio"], scale) if frame is not None else None
 
             # 2. Robot sensors
@@ -211,15 +255,15 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
             first_measurement = not localized
             if first_measurement:
                 if cv_position is None:   # no camera pose yet: wait, do not move
-                    if show and show_and_check_quit(draw_run(warped, scale, waypoints, None, None, None, state,
-                                                             np.nan, "waiting for the Thymio marker")):
+                    if view(camera_image, frame, None, None, None, None, None, note="waiting for the Thymio marker"):
                         break
                     await wait(client, TS - (time.monotonic() - loop_start))
                     continue
                 localized = True
+                x_est = np.asarray(cv_position, dtype=float).reshape(3, 1)   # start at the first camera pose
             x_est, P_est, kidnapped = kalman_filter(cv_position, speed, x_est, P_est)
             if first_measurement:
-                kidnapped = False         # jump from x_est = 0 to the first camera pose, not a kidnapping
+                kidnapped = False         # starting at the first camera pose is not a kidnapping
             x, y, theta = x_est.reshape(3)
             theta = float(np.arctan2(np.sin(theta), np.cos(theta)))
             pose = np.array([x, y, theta])
@@ -271,13 +315,13 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
                 log_event(start, f"State changed to {state}: {local.state_names[state]}", verbose)
                 previous_state = state
             if verbose:
-                print(f"\rState: {state} | Distance: {distance:.0f} mm | Left: {spLeft} | Right: {spRight}"
-                      f" | Prox: {obst} | camera {'ok ' if cv_position is not None else 'LOST'}   ", end="")
+                status.update(f"State: {local.state_names[state]} | Distance: {distance:.0f} mm | "
+                              f"Left: {spLeft} | Right: {spRight} | Prox: {obst}\n"
+                              + kalman_status(pose, P_est, cv_position))
             if show:
                 target = (x_goal, y_goal) if state == local.GOAL_TRACKING else None
                 note = "camera hidden" if cv_position is None else ""
-                image = draw_run(warped, scale, waypoints, cv_position, pose, target, state, distance, note, P=P_est, magnify=1)
-                if show_and_check_quit(image):
+                if view(camera_image, frame, cv_position, pose, P_est, target, distance, kidnapped, note):
                     log_event(start, "Stopped by user", verbose)
                     break
 
@@ -288,7 +332,5 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
     finally:
         if node is not None:
             await stop_motors(node)
-        if show:
-            cv2.destroyWindow(WINDOW)
-            cv2.waitKey(1)
+        window.close()
     return log

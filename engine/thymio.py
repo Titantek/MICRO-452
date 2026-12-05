@@ -8,14 +8,36 @@ import asyncio
 THYMIO_VARIABLES = {"prox.horizontal", "motor.left.speed", "motor.right.speed"}
 
 
-async def connect_thymio(timeout=10.0):
-    """Connect to the first Thymio, lock it and start receiving its variables."""
+# Aseba program loaded on the robot: switches the LEDs on the top of the Thymio off (RGB top light,
+# ring of 8 orange LEDs, button LEDs), so they do not shine on / around the ArUco marker. It also
+# replaces the default behaviour program, which would otherwise keep changing the top colour.
+LEDS_OFF_PROGRAM = """
+call leds.top(0, 0, 0)
+call leds.circle(0, 0, 0, 0, 0, 0, 0, 0)
+call leds.buttons(0, 0, 0, 0)
+"""
+
+
+async def top_leds_off(node):
+    """Turn the LEDs on the top of the Thymio off (loads LEDS_OFF_PROGRAM on the robot)."""
+    error = await node.compile(LEDS_OFF_PROGRAM)
+    if error is None:
+        error = await node.run()
+    if error is not None:
+        print(f"Warning: could not turn the Thymio top LEDs off: {error}")
+
+
+async def connect_thymio(timeout=10.0, leds_off=True):
+    """Connect to the first Thymio, lock it and start receiving its variables.
+    leds_off: turn the LEDs on the top of the robot off (see top_leds_off)."""
     from tdmclient import ClientAsync
     client = ClientAsync()
     node = await client.wait_for_node(timeout=timeout)
     if node is None:
         raise RuntimeError("No Thymio found: is it on, and is Thymio Suite running?")
     await node.lock()
+    if leds_off:
+        await top_leds_off(node)
     await node.wait_for_variables(THYMIO_VARIABLES)
     return client, node
 

@@ -210,6 +210,25 @@ def camera_position(transform, image_shape):
     return centre[:2].astype(float), float(abs(centre[2]))
 
 
+def combine_camera_positions(estimates):
+    """Median of several camera_position() results (None entries are skipped), or None.
+    One estimate is noisy (it depends on a focal length found from 4 points); the median of
+    a few seconds of frames is stable enough to be used as a fixed value."""
+    valid = [e for e in estimates if e is not None]
+    if not valid:
+        return None
+    nadirs = np.array([nadir for nadir, _ in valid], dtype=float)
+    heights = np.array([height for _, height in valid], dtype=float)
+    return np.median(nadirs, axis=0), float(np.median(heights))
+
+
+def camera_below_image_centre(transform, image_shape, height):
+    """Fallback camera position when it cannot be estimated (camera looking almost straight
+    down): nadir = top-view point at the image centre, `height` measured by hand (top-view px)."""
+    centre = np.array([[image_shape[1] / 2, image_shape[0] / 2]], dtype=np.float32)
+    return to_playground(centre, transform)[0].astype(float), float(height)
+
+
 def correct_height(points, camera, height):
     """Top-view position of points that are `height` above the floor -> floor position below them.
 
@@ -259,3 +278,66 @@ def playground_rectangle(markers, transform):
     start = corners_0[np.argmin(corners_0.sum(axis=1))]
     end = corners_2[np.argmax(corners_2.sum(axis=1))]
     return tuple(int(round(v)) for v in start), tuple(int(round(v)) for v in end)
+
+
+# ------------------------------------------------------------------
+# Display: camera image turned so that ArUco 0 is at the top left
+# ------------------------------------------------------------------
+
+# Where each corner marker should be, seen from the middle of the playground (x right, y down).
+_CORNER_DIRECTIONS = {0: (-1, -1), 1: (1, -1), 2: (1, 1), 3: (-1, 1)}
+
+
+def _rotate_vectors(vectors, k):
+    """Directions turned by k quarter turns clockwise (as on screen, y down)."""
+    dx, dy = np.asarray(vectors, dtype=float).T
+    return np.stack([(dx, dy), (-dy, dx), (-dx, -dy), (dy, -dx)][k % 4], axis=-1)
+
+
+def upright_rotation(markers, image_shape=None):
+    """Number of quarter turns clockwise (0-3) that puts ArUco 0 at the top left of the camera image
+    (and 1 top right, 2 bottom right, 3 bottom left), from the detected corner markers.
+
+    Needs 2 corner markers, or 1 with `image_shape` (its direction from the image centre).
+    Returns None if that is not enough: keep the previous rotation then.
+    """
+    centres = {i: np.asarray(markers[i], dtype=float).reshape(-1, 2).mean(axis=0)
+               for i in _CORNER_DIRECTIONS if i in markers}
+    if len(centres) >= 2:
+        middle = np.mean(list(centres.values()), axis=0)
+    elif len(centres) == 1 and image_shape is not None:
+        middle = np.array([image_shape[1] / 2, image_shape[0] / 2])
+    else:
+        return None
+    ids = list(centres)
+    offsets = np.array([centres[i] - middle for i in ids])
+    expected = np.array([_CORNER_DIRECTIONS[i] for i in ids], dtype=float)
+    scores = [np.sum(_rotate_vectors(offsets, k) * expected) for k in range(4)]
+    return int(np.argmax(scores))
+
+
+def rotate_image(image, k):
+    """Image turned by k quarter turns clockwise."""
+    k = (k or 0) % 4
+    if k == 0:
+        return image
+    return cv2.rotate(image, (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE)[k - 1])
+
+
+def rotate_points(points, k, image_shape):
+    """Pixel points of an image of `image_shape` -> same points in rotate_image(image, k)."""
+    k = (k or 0) % 4
+    points = np.asarray(points, dtype=float)
+    x, y = points[..., 0], points[..., 1]
+    height, width = image_shape[:2]
+    turned = [(x, y), (height - 1 - y, x), (width - 1 - x, height - 1 - y), (y, width - 1 - x)][k]
+    return np.stack(turned, axis=-1)
+
+
+def upright_image(image, markers, k=None):
+    """(image, markers, k) turned so that ArUco 0 is at the top left. k = rotation to use
+    (None = from these markers, 0 if they are not enough)."""
+    if k is None:
+        k = upright_rotation(markers, image.shape) or 0
+    turned = {i: rotate_points(q, k, image.shape).astype(np.float32) for i, q in markers.items()}
+    return rotate_image(image, k), turned, k

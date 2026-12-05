@@ -4,7 +4,6 @@ A camera is a dict made by open_camera(); pass it to read_frame() / release_came
 
     camera = open_camera(index=0)
     frame = read_frame(camera)
-    age = time.monotonic() - camera["frame_time"]    # how old the frame is (s)
     release_camera(camera)
 
 or, closed automatically:
@@ -12,35 +11,16 @@ or, closed automatically:
     with opened_camera(index=0) as camera:
         frame = read_frame(camera)
 
-latest_only=True (live cameras): a background thread reads the camera all the time and
-keeps only the newest frame. Otherwise OpenCV queues old frames whenever the program is
-slower than the camera, and read_frame() can return images that are a second old.
+Focus / exposure are left at the camera's defaults.
 """
 
 import contextlib
 import os
-import threading
-import time
 
 import cv2
 
 
-def _grab_loop(camera, capture):
-    """Background thread: keep only the newest frame of `capture` in camera["frame"]."""
-    while camera["running"] and capture is camera["capture"]:
-        ok, frame = capture.read()
-        with camera["new_frame"]:
-            if ok and frame is not None:
-                camera["frame"], camera["time"] = frame, time.monotonic()
-                camera["frame_id"] += 1
-            else:
-                camera["frame_id"] = -1        # tells read_frame() the camera failed
-            camera["new_frame"].notify_all()
-        if not ok:
-            return
-
-
-def open_camera(index=0, width=1920, height=1080, backend=None, warmup_frames=5, latest_only=True):
+def open_camera(index=0, width=1920, height=1080, backend=None, warmup_frames=5):
     """Open a camera and return its dict.
 
     index         : camera index (0 = default webcam) or a video file path.
@@ -72,24 +52,7 @@ def open_camera(index=0, width=1920, height=1080, backend=None, warmup_frames=5,
     for _ in range(warmup_frames):
         capture.read()
 
-    camera = {
-        "index": index,
-        "capture": capture,
-        "latest_only": latest_only and not isinstance(index, (str, os.PathLike)),
-        "frame_time": None,          # time.monotonic() when the last returned frame arrived
-        "frame": None,
-        "time": None,
-        "frame_id": 0,
-        "read_id": 0,
-        "running": False,
-        "thread": None,
-        "new_frame": threading.Condition(),
-    }
-    if camera["latest_only"]:
-        camera["running"] = True
-        camera["thread"] = threading.Thread(target=_grab_loop, args=(camera, capture), daemon=True)
-        camera["thread"].start()
-    return camera
+    return {"index": index, "capture": capture}
 
 
 def camera_is_open(camera):
@@ -105,29 +68,16 @@ def camera_resolution(camera):
 
 
 def read_frame(camera):
-    """Return the next BGR frame (the newest one with latest_only)."""
+    """Return the next BGR frame."""
     if not camera_is_open(camera):
         raise RuntimeError("The camera is closed")
-    if camera["latest_only"]:
-        condition = camera["new_frame"]
-        with condition:   # wait for a frame we have not returned yet (newest one)
-            condition.wait_for(lambda: camera["frame_id"] != camera["read_id"], timeout=2.0)
-            if camera["frame_id"] <= 0 or camera["frame_id"] == camera["read_id"]:
-                raise RuntimeError("Could not read a frame from the camera")
-            camera["read_id"], camera["frame_time"] = camera["frame_id"], camera["time"]
-            return camera["frame"]
     ok, frame = camera["capture"].read()
     if not ok or frame is None:
         raise RuntimeError("Could not read a frame from the camera")
-    camera["frame_time"] = time.monotonic()
     return frame
 
 
 def release_camera(camera):
-    camera["running"] = False
-    thread, camera["thread"] = camera["thread"], None
-    if thread is not None and thread is not threading.current_thread():
-        thread.join(timeout=1.0)
     if camera["capture"] is not None:
         camera["capture"].release()
         camera["capture"] = None

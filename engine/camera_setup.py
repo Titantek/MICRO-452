@@ -5,7 +5,9 @@ import time
 import cv2
 import numpy as np
 
-from computer_vision import ALL_MARKER_IDS, detect_markers, read_frame
+from computer_vision import (ALL_MARKER_IDS, CORNER_IDS, DEFAULT_SIZE, PLAYGROUND_MM, camera_below_image_centre,
+                             camera_position, combine_camera_positions, compute_transform, detect_markers,
+                             mm_to_px, read_frame, upright_image, upright_rotation)
 
 WINDOW = "Camera setup"
 GREEN, RED, WHITE, BLACK = (0, 200, 0), (0, 0, 255), (255, 255, 255), (0, 0, 0)
@@ -49,9 +51,11 @@ def list_cameras(max_index=8, backend=None, warmup_frames=5):
     return cameras
 
 
-def _camera_mosaic(cameras, marker_counts, tile_width=480):
+def _camera_mosaic(cameras, camera_markers, tile_width=480):
     tiles = []
-    for (index, frame), count in zip(cameras, marker_counts):
+    for (index, frame), markers in zip(cameras, camera_markers):
+        count = len(markers)
+        frame = upright_image(frame, markers)[0]          # ArUco 0 at the top left
         tile = cv2.resize(frame, (tile_width, int(frame.shape[0] * tile_width / frame.shape[1])))
         color = GREEN if count == len(ALL_MARKER_IDS) else WHITE
         _text(tile, f"[{index}]  {count}/{len(ALL_MARKER_IDS)} markers", (10, 30), 0.8, color)
@@ -73,13 +77,14 @@ def choose_camera(cameras):
     user press its index. Returns the chosen camera index. One camera -> chosen directly."""
     if not cameras:
         raise RuntimeError("No camera found (is it plugged in / used by another program?)")
-    counts = [len(detect_markers(frame, ALL_MARKER_IDS)) for _, frame in cameras]
+    camera_markers = [detect_markers(frame, ALL_MARKER_IDS) for _, frame in cameras]
+    counts = [len(markers) for markers in camera_markers]
     if len(cameras) == 1:
         print(f"Only one camera found: index {cameras[0][0]}")
         return cameras[0][0]
     indices = [index for index, _ in cameras]
     best = indices[int(np.argmax(counts))]
-    cv2.imshow(WINDOW, _fit(_camera_mosaic(cameras, counts), 1600, 900)[0])
+    cv2.imshow(WINDOW, _fit(_camera_mosaic(cameras, camera_markers), 1600, 900)[0])
     try:
         while True:
             key = cv2.waitKey(50) & 0xFF
@@ -96,7 +101,8 @@ def choose_camera(cameras):
         cv2.waitKey(1)
 
 
-def _draw_alignment(image, markers, required, remaining, streak, stable_frames):
+def _draw_alignment(image, markers, required, remaining, streak, stable_frames, rotation=0):
+    image, markers, _ = upright_image(image, markers, rotation)   # ArUco 0 at the top left
     preview, scale = _fit(image)
     for marker_id, quad in markers.items():
         points = np.round(quad * scale).astype(np.int32)
@@ -133,17 +139,21 @@ def wait_for_markers(camera, seconds=10.0, required=ALL_MARKER_IDS, stable_frame
     required = tuple(required)
     start = time.monotonic()
     streak = 0
+    rotation = 0                                  # display turn putting ArUco 0 top left (kept when unsure)
     cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
     try:
         while True:
             image = read_frame(camera)
             markers = detect_markers(image, required)
             all_seen = all(i in markers for i in required)
+            new_rotation = upright_rotation(markers)
+            rotation = rotation if new_rotation is None else new_rotation
             streak = streak + 1 if all_seen else 0
             elapsed = time.monotonic() - start
             remaining = max(seconds - elapsed, 0.0)
 
-            cv2.imshow(WINDOW, _draw_alignment(image, markers, required, remaining, streak, stable_frames))
+            cv2.imshow(WINDOW, _draw_alignment(image, markers, required, remaining, streak, stable_frames,
+                                               rotation))
             key = cv2.waitKey(1) & 0xFF
             if key == 27 or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                 raise RuntimeError("Marker alignment cancelled")
@@ -155,3 +165,61 @@ def wait_for_markers(camera, seconds=10.0, required=ALL_MARKER_IDS, stable_frame
     finally:
         cv2.destroyWindow(WINDOW)
         cv2.waitKey(1)
+
+
+def measure_camera(camera, size=DEFAULT_SIZE, n_frames=30, height_mm=None, nadir_mm=None, verbose=True):
+    """Camera position (nadir, height) in top-view pixels, measured ONCE at setup.
+
+    nadir = floor point right below the camera (can be outside the field), height = camera height.
+    Values measured by hand are used first; what is missing is estimated from the image on
+    `n_frames` frames (median). The estimate assumes an ideal camera (no lens distortion, optical
+    centre in the middle of the image), so it can be quite wrong: measure by hand when possible.
+    height_mm : camera lens height above the floor (tape measure).
+    nadir_mm  : (x, y) of the floor point below the camera, in playground mm from the top-left
+                corner of ArUco 0 (x to the right, y down; y > 830 = beyond the bottom edge).
+                None = estimated, or the image centre if it cannot be estimated.
+    Returns None if the height is unknown (the marker height correction is then off).
+    """
+    estimates, transform, shape = [], None, None
+    for _ in range(n_frames):
+        image = read_frame(camera)
+        try:
+            transform = compute_transform(detect_markers(image, CORNER_IDS), size)
+        except ValueError:
+            continue
+        shape = image.shape
+        estimates.append(camera_position(transform, shape))
+    estimate = combine_camera_positions(estimates)
+    found = sum(e is not None for e in estimates)
+
+    nadir, height, sources = None, None, []
+    if nadir_mm is not None:
+        nadir = np.asarray(mm_to_px(nadir_mm, size), dtype=float)
+        sources.append("nadir: by hand")
+    elif estimate is not None:
+        nadir = estimate[0]
+        sources.append(f"nadir: estimated ({found}/{n_frames} frames)")
+    elif transform is not None:
+        nadir = camera_below_image_centre(transform, shape, 0)[0]
+        sources.append("nadir: image centre")
+    if height_mm:
+        height = float(mm_to_px(height_mm, size))
+        sources.append("height: by hand")
+    elif estimate is not None:
+        height = estimate[1]
+        sources.append(f"height: estimated ({found}/{n_frames} frames)")
+    result = None if nadir is None or height is None else (nadir, height)
+
+    if verbose:
+        mm = PLAYGROUND_MM[0] / size[0]
+        if estimate is not None:
+            (ex, ey), eh = estimate
+            print(f"Estimate from the image: camera {eh * mm:.0f} mm high, above ({ex * mm:.0f}, {ey * mm:.0f}) mm")
+        if result is None:
+            print("Camera position unknown: marker height correction OFF "
+                  "(set config camera_height_mm to the camera height measured by hand)")
+        else:
+            (nx, ny), h = result
+            print(f"Used: camera {h * mm:.0f} mm high, above ({nx * mm:.0f}, {ny * mm:.0f}) mm "
+                  f"[{', '.join(sources)}]")
+    return result

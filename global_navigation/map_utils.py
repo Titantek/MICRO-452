@@ -9,7 +9,7 @@ from math import ceil, floor
 import cv2
 import numpy as np
 
-from .config import DEFAULT_NAVIGATION_CONFIG, clearance_m
+from .config import DEFAULT_NAVIGATION_CONFIG, clearance_m, edge_clearance_m
 
 
 def _points(points):
@@ -186,8 +186,8 @@ def build_grid(frame, config=None):
                 if 0 <= r < rows and 0 <= c < cols:
                     raw[r, c] = True
 
-    margin = clearance_m(config)
-    grid["occupied"] = inflate_obstacles(raw, cell_size(grid), margin)
+    grid["occupied"] = inflate_obstacles(raw, cell_size(grid), clearance_m(config))
+    margin = edge_clearance_m(config)
     boundary = (
         (xs - dx / 2 < margin - 1e-12)
         | (xs + dx / 2 > config["arena_width_m"] - margin + 1e-12)
