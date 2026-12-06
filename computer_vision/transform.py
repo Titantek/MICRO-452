@@ -9,11 +9,8 @@ Playground coordinate system (pixels of the top view):
 import cv2
 import numpy as np
 
-ARUCO_DICTIONARY = cv2.aruco.DICT_6X6_250
-CORNER_IDS = (0, 1, 2, 3)        # top-left, top-right, bottom-right, bottom-left
-DEFAULT_SIZE = (1188, 840)      # (width, height) of the top view in pixels
-# Real playground size in mm: 4 x 4 A4 sheets minus 1 cm (same as global_navigation.NavigationConfig).
-PLAYGROUND_MM = (1178, 830)
+from .constants import (ARUCO_DICTIONARY, ARUCO_WINDOW_MAX, CORNER_IDS, DEFAULT_SIZE, MIN_ROI_PX,
+                        PLAYGROUND_MM, STABILIZER_ALPHA, STABILIZER_JUMP_PX)
 
 
 def _detector_parameters(threshold_constant):
@@ -23,12 +20,9 @@ def _detector_parameters(threshold_constant):
     Returns:
         cv2.aruco.DetectorParameters: the detector parameters.
     """
-    if hasattr(cv2.aruco, "DetectorParameters"):
-        parameters = cv2.aruco.DetectorParameters()
-    else:  # OpenCV < 4.7
-        parameters = cv2.aruco.DetectorParameters_create()
+    parameters = cv2.aruco.DetectorParameters()
     parameters.adaptiveThreshConstant = threshold_constant
-    parameters.adaptiveThreshWinSizeMax = 53
+    parameters.adaptiveThreshWinSizeMax = ARUCO_WINDOW_MAX
     parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
     return parameters
 
@@ -43,10 +37,8 @@ def _detect_once(channel, dictionary, parameters):
     Returns:
         dict: a dictionary mapping marker IDs to their corners.
     """
-    if hasattr(cv2.aruco, "ArucoDetector"):
-        quads, ids, _ = cv2.aruco.ArucoDetector(dictionary, parameters).detectMarkers(channel)
-    else:
-        quads, ids, _ = cv2.aruco.detectMarkers(channel, dictionary, parameters=parameters)
+    quads, ids, _ = cv2.aruco.ArucoDetector(dictionary, parameters).detectMarkers(channel)
+
     if ids is None or len(ids) == 0:
         return {}
     return {int(i): q.reshape(4, 2).astype(np.float32) for q, i in zip(quads, ids.ravel())}
@@ -73,7 +65,7 @@ def detect_markers(image, marker_ids=None, roi=None):
         height, width = image.shape[:2]
         x0, y0 = max(int(roi[0]), 0), max(int(roi[1]), 0)
         x1, y1 = min(int(roi[2]), width), min(int(roi[3]), height)
-        if x1 - x0 < 20 or y1 - y0 < 20:
+        if x1 - x0 < MIN_ROI_PX or y1 - y0 < MIN_ROI_PX:
             return {}
         image, offset = image[y0:y1, x0:x1], np.array([x0, y0], np.float32)
     wanted = None if marker_ids is None else set(marker_ids)
@@ -123,26 +115,21 @@ def _source_corners(markers):
                      outer[np.argmax(sums)], outer[np.argmax(diffs)]], dtype=np.float32)
 
 
-def _transform_from_corners(source, size, margin):
+def _transform_from_corners(source, size):
     """Perspective transform (3x3) from camera pixels to top-view pixels.
     The outer corner of each corner marker (farthest from the field centre) is mapped to a corner of the top view, so all four markers are fully visible.
     Args:
         source (numpy.ndarray): the outer corners of the four corner markers in camera pixels.
         size (tuple): the (width, height) of the top view in pixels.
-        margin (float): the number of pixels to leave as a margin around the playground.
     Returns:
         numpy.ndarray: the perspective transform (3x3) from camera pixels to top-view pixels.
     """
     width, height = int(size[0]), int(size[1])
-    if width <= 2 * margin or height <= 2 * margin:
-        raise ValueError("Output size must be larger than twice the margin")
-    m = int(margin)
-    destination = np.array([[m, m], [width - m, m], [width - m, height - m], [m, height - m]],
-                           dtype=np.float32)
+    destination = np.array([[0, 0], [width, 0], [width, height], [0, height]], dtype=np.float32)
     return cv2.getPerspectiveTransform(np.asarray(source, dtype=np.float32), destination)
 
 
-def compute_transform(markers, size=DEFAULT_SIZE, margin=0):
+def compute_transform(markers, size=DEFAULT_SIZE):
     """Perspective transform (3x3) from camera pixels to playground pixels.
 
     markers : output of detect_markers(); must contain the four CORNER_IDS.
@@ -153,14 +140,13 @@ def compute_transform(markers, size=DEFAULT_SIZE, margin=0):
     Args:
         markers (dict): a dictionary mapping marker IDs to their corners.
         size (tuple): the (width, height) of the top view in pixels.
-        margin (float): the number of pixels to leave as a margin around the playground.
     Returns:
         numpy.ndarray: the perspective transform (3x3) from camera pixels to top-view pixels.
     """
-    return _transform_from_corners(_source_corners(markers), size, margin)
+    return _transform_from_corners(_source_corners(markers), size)
 
 
-def make_stabilizer(alpha=0.2, jump_threshold=20.0, size=DEFAULT_SIZE, margin=0):
+def make_stabilizer(alpha=STABILIZER_ALPHA, jump_threshold=STABILIZER_JUMP_PX, size=DEFAULT_SIZE):
     """Removes frame-to-frame jitter of the playground transform in a video.
 
     The four source corners (camera pixels) are smoothed with an exponential
@@ -178,19 +164,13 @@ def make_stabilizer(alpha=0.2, jump_threshold=20.0, size=DEFAULT_SIZE, margin=0)
         alpha (float): smoothing factor for the exponential moving average (0 < alpha <= 1).
         jump_threshold (float): maximum allowed corner jump in pixels before corners are reset.
         size (tuple): the (width, height) of the top view in pixels.
-        margin (float): the number of pixels to leave as a margin around the playground.
     Returns:
         dict: the stabilizer state, to be passed to update_stabilizer() for eachs frame.
     """
     if not 0 < alpha <= 1:
         raise ValueError("alpha must be in (0, 1]")
     return {"alpha": float(alpha), "jump_threshold": float(jump_threshold),
-            "size": size, "margin": margin, "corners": None}
-
-
-# def reset_stabilizer(stabilizer):
-#     """Forget the last corners seen, so the next frame will reset the smoothing."""
-#     stabilizer["corners"] = None
+            "size": size, "corners": None}
 
 
 def update_stabilizer(stabilizer, markers):
@@ -214,7 +194,7 @@ def update_stabilizer(stabilizer, markers):
             stabilizer["corners"] = new
         else:
             stabilizer["corners"] = (1 - stabilizer["alpha"]) * corners + stabilizer["alpha"] * new
-    return _transform_from_corners(stabilizer["corners"], stabilizer["size"], stabilizer["margin"])
+    return _transform_from_corners(stabilizer["corners"], stabilizer["size"])
 
 
 def camera_position(transform, image_shape):
@@ -300,43 +280,6 @@ def camera_below_image_centre(transform, image_shape, height):
     """
     centre = np.array([[image_shape[1] / 2, image_shape[0] / 2]], dtype=np.float32)
     return to_playground(centre, transform)[0].astype(float), float(height)
-
-
-# def correct_height(points, camera, height):
-#     """Top-view position of points that are `height` above the floor -> floor position below them.
-
-#     The transform assumes everything lies on the floor, so a raised point appears pushed away
-#     from the camera nadir by a factor H / (H - h). camera = camera_position(...) (None = no change).
-#     `height` in top-view pixels.
-
-#     Args:
-#         points (array-like): the top-view positions of the points to correct.
-#         camera (tuple): the camera position (nadir, height) as returned by camera_position().
-#         height (float): the height of the points above the floor, in top-view pixels.
-#     Returns:
-#         numpy.ndarray: the corrected top-view positions of the points on the floor.
-#     """
-#     points = np.asarray(points, dtype=float)
-#     if camera is None or height <= 0:
-#         return points
-#     nadir, camera_height = camera
-#     if camera_height <= height:
-#         return points
-#     return nadir + (points - nadir) * (camera_height - height) / camera_height
-
-
-# def find_playground_transform(image, size=DEFAULT_SIZE, margin=0):
-#     """Detect the corner markers in `image` and return the playground transform.
-    
-#     Args:
-#         image (numpy.ndarray): the camera image.
-#         size (tuple): the desired size of the playground (width, height).
-#         margin (int): the margin to add around the playground.
-
-#     Returns:
-#         numpy.ndarray: the perspective transform (3x3) from camera pixels to top-view pixels.
-#     """
-#     return compute_transform(detect_markers(image, CORNER_IDS), size, margin)
 
 
 def warp_playground(image, transform, size=DEFAULT_SIZE):

@@ -19,41 +19,30 @@ import os
 
 import cv2
 
+from .constants import CAMERA_FPS, CAMERA_HEIGHT, CAMERA_WIDTH, WARMUP_FRAMES
 
-def open_camera(index=0, width=1920, height=1080, backend=None, warmup_frames=5):
+
+def open_camera(index=0):
     """Open a camera and return its dict.
 
     Args:
         index (int or str): camera index (0 = default webcam) or a video file path.
-        width (int): requested width.
-        height (int): requested height.
-        backend (int)              : cv2.CAP_* backend (e.g. cv2.CAP_DSHOW or cv2.CAP_MSMF on Windows).
-                                     None = OpenCV's default. If the given backend fails, the default is tried.
-        warmup_frames (int)        : frames discarded after opening, while exposure / white balance settle.
     Returns:
         (dict): camera dict with keys: "index" (int or str), "capture" (cv2.VideoCapture).
     """
-    backend = cv2.CAP_ANY if backend is None else backend
-    capture = None
-    for candidate in ([backend] if backend == cv2.CAP_ANY else [backend, cv2.CAP_ANY]):
-        capture = cv2.VideoCapture(index, candidate)
-        if capture.isOpened():
-            break
+    capture = cv2.VideoCapture(index)
+    if not capture.isOpened():
         capture.release()
-        capture = None
-    if capture is None:
         raise RuntimeError(f"Could not open camera {index!r} (is it connected / used by another app?)")
 
     # MJPG: most USB webcams only give ~5 fps at 1080p in the default (raw YUY2) format.
     capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     # Keep at most one old frame in the driver buffer -> lower latency (ignored if unsupported).
     capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-    if width:
-        capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-    if height:
-        capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-    capture.set(cv2.CAP_PROP_FPS, 30)
-    for _ in range(warmup_frames):
+    capture.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
+    capture.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
+    capture.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
+    for _ in range(WARMUP_FRAMES):
         capture.read()
 
     return {"index": index, "capture": capture}

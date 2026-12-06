@@ -4,11 +4,7 @@ import cv2
 import numpy as np
 import matplotlib.pyplot as plt
 
-
-RED = (0, 0, 255)
-BLUE = (255, 0, 0)
-GREEN = (0, 160, 0)
-ORANGE = (0, 200, 255)
+from .constants import BLUE, FIGURE_SIZE, GREEN, ORANGE, RED, WHITE
 
 
 def draw_label(image, text, anchor, align_right=False, below=True, color=RED):
@@ -29,7 +25,7 @@ def draw_label(image, text, anchor, align_right=False, below=True, color=RED):
     x = int(min(max(x, pad), width - text_w - pad - 1))
     y = int(min(max(y, text_h + pad), height - baseline - pad - 1))
     cv2.rectangle(image, (x - pad, y - text_h - pad), (x + text_w + pad, y + baseline + pad),
-                  (255, 255, 255), -1)
+                  WHITE, -1)
     cv2.putText(image, text, (x, y), font, scale, color, thickness, cv2.LINE_AA)
 
 
@@ -108,17 +104,16 @@ def draw_frame(frame):
     return image
 
 
-def show(image, title=None, ax=None, figsize=(14, 7)):
+def show(image, title=None, ax=None):
     """Display a BGR image with matplotlib (for notebooks).
     Args:
         image (numpy.ndarray): the BGR image to display.
         title (str): the title of the plot.
-        ax (matplotlib.axes.Axes): an optional axes to draw on.
-        figsize (tuple): the size of the figure if ax is None.
+        ax (matplotlib.axes.Axes): an optional axes to draw on (None = a new FIGURE_SIZE figure).
     Returns:
         matplotlib.axes.Axes: the axes on which the image was drawn."""
     if ax is None:
-        plt.figure(figsize=figsize)
+        plt.figure(figsize=FIGURE_SIZE)
         ax = plt.gca()
     ax.imshow(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
     ax.axis("off")
