@@ -52,9 +52,15 @@ def read_prox(node):
     return list(node.var["prox.horizontal"][:5])
 
 
+def _signed(value):
+    """Thymio values can arrive as unsigned 16-bit numbers: 65535 = -1."""
+    value = int(value)
+    return value - 65536 if value > 32767 else value
+
+
 def read_wheel_speeds(node):
-    """Measured (left, right) wheel speeds in Thymio units."""
-    return node.var["motor.left.speed"][0], node.var["motor.right.speed"][0]
+    """Measured (left, right) wheel speeds in Thymio units (negative = backwards)."""
+    return _signed(node.var["motor.left.speed"][0]), _signed(node.var["motor.right.speed"][0])
 
 
 def read_ground(node):

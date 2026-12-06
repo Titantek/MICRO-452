@@ -12,7 +12,10 @@ import numpy as np
 # Global variables (Filtering.ipynb)
 # ------------------------------------------------------------------
 WHEEL_SEPARATION = 94
-SPEED_CONV_FACTOR = (271/(12.09-2.94))/90 # mm/s per Thymio speed unit
+# Measured at speed 90 = speed0 of the run (camera speed on the straight drive of
+# output/kalman_calibration.npz). At SPEED 150 it is 0.3144 (output/kalman_calibration_150.npz): using
+# that value made the estimate fall ~7 % behind the robot while the marker was hidden.
+SPEED_CONV_FACTOR = (278/(12.09-2.94))/90   # mm/s per Thymio speed unit
 # 1 top-view pixel = 1 mm (DEFAULT_SIZE in computer_vision/transform.py), the runner converts to mm.
 TS = 0.1
 POS_ERR_KIDNAP = 100
@@ -50,7 +53,7 @@ def calc_speeds(thymio_speed):
     return lin_speed, ang_speed
 
 
-def kalman_filter(cv_position, speed, x_est_prev, P_est_prev):
+def kalman_filter(cv_position, speed, x_est_prev, P_est_prev, dt=TS):
     """
     Estimates the current state using input sensor data and the previous state
 
@@ -58,6 +61,8 @@ def kalman_filter(cv_position, speed, x_est_prev, P_est_prev):
     param speed: measured speed (Thymio units)
     param x_est_prev: previous state a posteriori estimation
     param P_est_prev: previous state a posteriori covariance
+    param dt: time since the previous estimate (s); the loop is often slower than TS. Q_FILTER is per
+              TS, so the process noise is scaled by dt / TS.
 
     return x_est: new a posteriori state estimation
     return P_est: new a posteriori state covariance
@@ -70,19 +75,19 @@ def kalman_filter(cv_position, speed, x_est_prev, P_est_prev):
     x_prev, y_prev, theta_prev = np.asarray(x_est_prev, dtype=float).reshape(3)
     v, omega = calc_speeds(speed)
 
-    x_est_a_priori = np.array([[x_prev + v*TS*np.cos(theta_prev + (omega*TS)/2)],
-                               [y_prev + v*TS*np.sin(theta_prev + (omega*TS)/2)],
-                               [theta_prev + omega*TS]])
+    x_est_a_priori = np.array([[x_prev + v*dt*np.cos(theta_prev + (omega*dt)/2)],
+                               [y_prev + v*dt*np.sin(theta_prev + (omega*dt)/2)],
+                               [theta_prev + omega*dt]])
 
     G = np.array([
-        [1, 0, -v * TS * np.sin(theta_prev + (omega*TS)/2)],
-        [0, 1, v * TS * np.cos(theta_prev + (omega*TS)/2)],
+        [1, 0, -v * dt * np.sin(theta_prev + (omega*dt)/2)],
+        [0, 1, v * dt * np.cos(theta_prev + (omega*dt)/2)],
         [0, 0, 1],
     ])
 
     # Estimated covariance of the state
     # G P G^T propagates the previous uncertainty, Q adds the uncertainty of the motion model.
-    P_est_a_priori = G @ P_est_prev @ G.T + Q_FILTER
+    P_est_a_priori = G @ P_est_prev @ G.T + Q_FILTER * (dt / TS)
 
     ## Update
     if cv_position is None:  # no cv (camera blocked), use only the speed

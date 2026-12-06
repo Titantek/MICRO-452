@@ -25,16 +25,15 @@ def _text(image, text, origin, scale=0.8, color=WHITE, thickness=2):
     cv2.putText(image, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thickness, cv2.LINE_AA)
 
 
-def list_cameras(max_index=8, backend=None, warmup_frames=5):
+def list_cameras(max_index=8, warmup_frames=5):
     """Probe camera indices 0 .. max_index-1. Returns [(index, frame), ...] of working cameras."""
-    backend = cv2.CAP_ANY if backend is None else backend
     cameras = []
     log_level = cv2.getLogLevel() if hasattr(cv2, "getLogLevel") else None
     if log_level is not None:
         cv2.setLogLevel(0)                        # silence "camera index out of range" errors
     try:
         for index in range(max_index):
-            capture = cv2.VideoCapture(index, backend)
+            capture = cv2.VideoCapture(index)
             try:
                 if not capture.isOpened():
                     continue

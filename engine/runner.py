@@ -71,8 +71,8 @@ class _GridInMm:
 
 
 def rejoin_index(pose, waypoints, index, grid):
-    """Waypoint to rejoin after an obstacle avoidance on the SAME global path (no replanning; after a
-    kidnapping the path is replanned, this is only the fallback if that fails):
+    """Waypoint to rejoin on the SAME global path after an obstacle avoidance or when the camera sees
+    the robot again (after a kidnapping the path is replanned, this is only the fallback if that fails):
     local.select_waypoint_after_clearance() = closest remaining waypoint + lookahead_steps, the first
     one reachable in a straight line without crossing a known obstacle zone. If none is (the robot is
     often inside the safe-zone border after avoiding), the closest remaining waypoint + lookahead_steps."""
@@ -157,7 +157,7 @@ def draw_run(warped, scale, waypoints, camera_pose, estimate, target, state, goa
     factor = min(max_width / image.shape[1], 1.0)
     return cv2.resize(image, None, fx=factor, fy=factor) if factor < 1 else image
 
-def draw_uncertainty(image, estimate, P, scale, magnify=1.0, wedge_mm=150):
+def draw_uncertainty(image, estimate, P, scale, magnify=5.0, wedge_mm=150):
     """Overlay 95% position and heading uncertainty.
 
     estimate: [x, y, theta] in mm, mm, rad
@@ -191,14 +191,32 @@ def draw_uncertainty(image, estimate, P, scale, magnify=1.0, wedge_mm=150):
     cv2.polylines(image, [wedge_px], True, (0, 150, 220), 2, cv2.LINE_AA)
 
 
-def read_camera_frame(camera, size, stabilizer, full, config):
+def thymio_roi(last_quad, estimate_mm, transform, scale, margin):
+    """Camera-pixel window (x0, y0, x1, y1) to look for the Thymio marker in: its last seen corners
+    `last_quad` (camera px), moved to the Kalman estimate (so the window follows the robot while
+    the marker is hidden), grown by `margin` px. None = search the whole image."""
+    if last_quad is None:
+        return None
+    quad = np.asarray(last_quad, dtype=np.float32)
+    if estimate_mm is not None:
+        x, y, _ = pose_to_px(np.asarray(estimate_mm, dtype=float).reshape(3), scale)
+        center = cv2.perspectiveTransform(np.array([[[x, y]]], np.float32), np.linalg.inv(transform))[0, 0]
+        quad = quad - quad.mean(axis=0) + center
+    x0, y0 = quad.min(axis=0) - margin
+    x1, y1 = quad.max(axis=0) + margin
+    return float(x0), float(y0), float(x1), float(y1)
+
+
+def read_camera_frame(camera, size, stabilizer, full, config, roi=None):
     """Read and analyse one camera image. Returns (camera image, frame dict); the frame is None if
-    the playground is not found."""
+    the playground is not found. full: look for every marker in the whole image; else only for
+    the Thymio, inside `roi` (camera px, None = whole image)."""
     ids = vision.ALL_MARKER_IDS if full else (vision.THYMIO_ID,)
     image = vision.read_frame(camera)
     try:
         return image, vision.analyse_frame(image, size=size, stabilizer=stabilizer,
                                            find_obstacles=False, marker_ids=ids,
+                                           roi=None if full else roi,
                                            heading_offset=config["heading_offset"])
     except ValueError:
         return image, None
@@ -245,13 +263,22 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
 
     def view(camera_image, frame, camera_pose, estimate, covariance, target, distance, kidnapped=False, note="",
              info=()):
-        """Show the multi-view window (fitted to its current size); True if 'q' was pressed or it was closed."""
-        return show and window.show(draw_views(
+        """Show the multi-view window (fitted to its current size), only every view_every steps (drawing
+        is the slowest part of the loop); True if 'q' was pressed or it was closed."""
+        if not show or (iteration - 1) % c["view_every"] != 0:
+            return False
+        return window.show(draw_views(
             camera_image, frame, transform, warped, scale, waypoints, log, camera_pose, estimate, covariance,
             target, state, distance, kidnapped, note, window.size(), info, blocked))
 
     # Kidnapping from the ground sensors
     lifted, floor_since, ground = False, None, None
+    no_floor_steps = 0
+    last_filter_time = None               # loop time of the previous Kalman step (for its real dt)
+    camera_lost = False                   # Thymio marker not seen since the last camera measurement
+
+    # Thymio tracking window: last seen marker corners (camera px), steps since it was last seen
+    last_quad, lost_steps = setup_frame["markers"].get(vision.THYMIO_ID), 0
 
     start = time.monotonic()
     iteration = 0
@@ -259,12 +286,20 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
         while True:
             loop_start = time.monotonic()
 
-            # 1. Vision: Thymio every frame, all markers every N frames (camera / goal moves)
+            # 1. Vision: Thymio every frame, all markers every N frames (camera / goal moves).
+            # The Thymio is looked for only near where it should be (last seen marker moved to the
+            # Kalman estimate); the window grows while it is not seen. Whole image while lifted.
             full = iteration % c["full_detection_every"] == 0
             iteration += 1
-            camera_image, frame = read_camera_frame(camera, size, stabilizer, full, c)
+            roi = None if lifted else thymio_roi(last_quad, x_est if localized else None, transform, scale,
+                                                 c["roi_margin_px"] + c["roi_grow_px"] * lost_steps)
+            camera_image, frame = read_camera_frame(camera, size, stabilizer, full, c, roi)
             if frame is not None:
                 warped, transform = frame["warped"], frame["transform"]
+            if frame is not None and vision.THYMIO_ID in frame["markers"]:
+                last_quad, lost_steps = frame["markers"][vision.THYMIO_ID], 0
+            else:
+                lost_steps += 1
             cv_position = pose_to_mm(frame["thymio"], scale) if frame is not None else None
 
             # 2. Robot sensors
@@ -280,8 +315,9 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
             resumed = False
             if node is not None:
                 ground = read_ground(node)
-                on_floor = max(ground) >= c["kidnap_ground_threshold"]
-                if localized and not lifted and not on_floor:
+                on_floor = max(ground) > 0          # lifted only when both ground sensors read 0
+                no_floor_steps = 0 if on_floor else no_floor_steps + 1
+                if localized and not lifted and no_floor_steps >= c["kidnap_lift_steps"]:
                     lifted, floor_since = True, None
                     await stop_motors(node)
                     log_event(start, f"Kidnapping: ground sensors {ground}, no floor -> motors stopped", verbose)
@@ -318,7 +354,14 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
                     continue
                 localized = True
                 x_est = np.asarray(cv_position, dtype=float).reshape(3, 1)   # start at the first camera pose
-            x_est, P_est, kidnapped = kalman_filter(cv_position, speed, x_est, P_est)
+            # Real time since the previous filter step (the loop is often slower than TS); TS for the
+            # first step and right after a kidnapping (the estimate was just reset to the camera)
+            if first_measurement or resumed or last_filter_time is None:
+                dt = TS
+            else:
+                dt = float(np.clip(loop_start - last_filter_time, 0.01, 0.5))
+            last_filter_time = loop_start
+            x_est, P_est, kidnapped = kalman_filter(cv_position, speed, x_est, P_est, dt)
             if first_measurement:
                 kidnapped = False         # starting at the first camera pose is not a kidnapping
             kidnapped = kidnapped or resumed
@@ -339,6 +382,19 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
                     target_index = rejoin_index(pose, waypoints, 0, grid)
                     log_event(start, f"Kidnapping over, no new path ({error}): rejoining waypoint "
                                      f"{target_index + 1}/{len(waypoints)} of the old path", verbose)
+                camera_lost = False
+            elif cv_position is None:
+                camera_lost = True
+            elif camera_lost:
+                # Camera back after the marker was hidden: the estimate has just been pulled back to the
+                # real position, and the target (chosen on odometry only) may now be behind the robot.
+                # Same rule as after an obstacle avoidance: closest waypoint + lookahead_steps, the first
+                # one reachable without crossing an obstacle zone. Whole path searched (index 0): the
+                # odometry may have lagged or overshot.
+                camera_lost = False
+                target_index = rejoin_index(pose, waypoints, 0, grid)
+                log_event(start, f"Camera back: next waypoint updated to {target_index + 1}/{len(waypoints)}",
+                          verbose)
 
             # Stop when goal is reached
             distance = float(np.hypot(*(waypoints[-1] - pose[:2])))
@@ -377,7 +433,8 @@ async def run(camera, setup_frame, nav_config, config, thymio=None, show=True, v
                     f"Goal distance: {distance:.0f} mm | waypoint {target_index + 1}/{len(waypoints)}",
                     f"Motors: left {spLeft}, right {spRight}",
                     f"Prox: {obst} | Ground: {ground}",
-                    *kalman_status(pose, P_est, cv_position).split(" | "),
+                    *(part for part in kalman_status(pose, P_est, cv_position).split(" | ")
+                      if not part.startswith("camera - kalman")),
                     f"Time: {time.monotonic() - start:.1f} s"]
             if verbose:
                 status.update(f"State: {local.state_names[state]} | Distance: {distance:.0f} mm | "
