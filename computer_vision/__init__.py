@@ -10,8 +10,8 @@ from .camera import (camera_is_open, camera_resolution, load_image, open_camera,
                      release_camera)
 from .transform import (CORNER_IDS, DEFAULT_SIZE, PLAYGROUND_MM, camera_below_image_centre, camera_position,
                         combine_camera_positions,
-                        compute_transform, correct_height, detect_markers,
-                        find_playground_transform, make_stabilizer, playground_rectangle, reset_stabilizer, to_playground,
+                        compute_transform, detect_markers,
+                        make_stabilizer, playground_rectangle,  to_playground,
                         update_stabilizer, warp_playground, rotate_image, rotate_points, upright_image,
                         upright_rotation)
 from .position import (ALL_MARKER_IDS, GOAL_ID, THYMIO_ID, analyse_frame, aruco_mask, detect_obstacles,

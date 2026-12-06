@@ -30,7 +30,12 @@ ALL_MARKER_IDS = (*CORNER_IDS, THYMIO_ID, GOAL_ID)
 
 def _quad_center(corners):
     """Intersection of the two diagonals of a quad: its true centre, also under perspective
-    (the mean of the 4 corners is not)."""
+    (the mean of the 4 corners is not).
+    Args:
+        corners (array-like): 4x2 array of the quad corners in order.
+    Returns:
+        numpy.ndarray: the true centre of the quad.
+    """
     p0, p1, p2, p3 = np.asarray(corners, dtype=float)
     d1, d2 = p2 - p0, p3 - p1
     denominator = d1[0] * d2[1] - d1[1] * d2[0]
@@ -46,6 +51,14 @@ def marker_pose(markers, transform, marker_id, heading_offset=0.0):
     x, y  : marker centre. theta: radians in (-pi, pi], from +x towards +y
     (clockwise on screen, because y points down); 0 = marker top edge pointing
     right. heading_offset rotates theta if the robot's front is not the marker's top.
+
+    Args:
+        markers (dict): detected markers, from detect_markers().
+        transform (array-like): 3x3 camera -> playground transform.
+        marker_id (int): the marker to look for.
+        heading_offset (float): radians to add to the marker's heading.
+    Returns:
+        tuple: (x, y, theta) in playground pixels, or None if the marker is not detected.
     """
     if marker_id not in markers:
         return None
@@ -58,17 +71,39 @@ def marker_pose(markers, transform, marker_id, heading_offset=0.0):
 
 
 def mm_to_px(value_mm, size=DEFAULT_SIZE):
-    """Distance in mm -> top-view pixels (works on numbers and arrays)."""
+    """Distance in mm -> top-view pixels (works on numbers and arrays).
+    Args:
+        value_mm (float or array-like): distance in mm.
+        size (tuple): the size of the top-view image in pixels.
+    Returns:
+        float or numpy.ndarray: the distance in top-view pixels.
+    """
     return np.asarray(value_mm, dtype=float) * size[0] / PLAYGROUND_MM[0]
 
 
 def get_position(camera_image, transform, marker_id=THYMIO_ID, heading_offset=0.0):
-    """Detect one marker in a camera image and return its (x, y, theta), or None."""
+    """Detect one marker in a camera image and return its (x, y, theta), or None.
+    Args:
+        camera_image (numpy.ndarray): the camera image.
+        transform (array-like): 3x3 camera -> playground transform.
+        marker_id (int): the marker to look for.
+        heading_offset (float): radians to add to the marker's heading.
+    Returns:
+        tuple: (x, y, theta) in playground pixels, or None if the marker is not detected.
+    """
     return marker_pose(detect_markers(camera_image, (marker_id,)), transform, marker_id, heading_offset)
 
 
 def aruco_mask(markers, transform, size=DEFAULT_SIZE, grow=1.35):
-    """Top-view mask (255 = ignore) covering every marker in `markers`, scaled by `grow`."""
+    """Top-view mask (255 = ignore) covering every marker in `markers`, scaled by `grow`.
+    Args:
+        markers (dict): detected markers, from detect_markers().
+        transform (array-like): 3x3 camera -> playground transform.
+        size (tuple): the size of the top-view image in pixels.
+        grow (float): the amount to scale the marker by.
+    Returns:
+        numpy.ndarray: the top-view mask.
+    """
     width, height = int(size[0]), int(size[1])
     mask = np.zeros((height, width), np.uint8)
     for quad in markers.values():
@@ -80,7 +115,12 @@ def aruco_mask(markers, transform, size=DEFAULT_SIZE, grow=1.35):
 
 
 def obstacle_gray(warped_image):
-    """Blurred grayscale top view, the image the obstacle threshold is applied to."""
+    """Blurred grayscale top view, the image the obstacle threshold is applied to.
+    Args:
+        warped_image (numpy.ndarray): the top-view BGR image.
+    Returns:
+        numpy.ndarray: the blurred grayscale top view.
+    """
     return cv2.GaussianBlur(cv2.cvtColor(warped_image, cv2.COLOR_BGR2GRAY), (5, 5), 0)
 
 
@@ -88,7 +128,13 @@ def obstacle_mask(warped_image, ignore_mask=None, threshold=None):
     """Binary mask (255 = obstacle) of the dark pixels of the top view.
 
     threshold: gray level (0-255); pixels <= threshold are obstacles. None = Otsu's automatic
-    threshold. Pixels under `ignore_mask` (ArUco markers) are ignored.
+    threshold. Pixels under `ignore_mask` (ArUco markers) are ignored.    
+    Args:
+        warped_image (numpy.ndarray): the top-view BGR image.
+        ignore_mask (numpy.ndarray): optional mask (255 = ignore) of pixels to ignore.
+        threshold (float): gray level for the obstacles; None = Otsu.
+    Returns:
+        numpy.ndarray: the binary mask of the dark pixels.
     """
     gray = obstacle_gray(warped_image)
     if threshold is None:
@@ -104,7 +150,13 @@ def obstacle_mask(warped_image, ignore_mask=None, threshold=None):
 
 def threshold_from_obstacle(obstacle_values, margin=20):
     """Gray threshold from sampled obstacle pixels only: the lightest obstacle pixel (98th
-    percentile, so a few bright outliers do not count) plus `margin` gray levels."""
+    percentile, so a few bright outliers do not count) plus `margin` gray levels.
+    Args:
+        obstacle_values (array-like): gray values of the obstacle pixels.
+        margin (float): gray levels to add to the lightest obstacle pixel.
+    Returns:
+        float: the threshold gray level.
+    """
     obstacle_values = np.asarray(obstacle_values, dtype=float).ravel()
     if obstacle_values.size == 0:
         raise ValueError("No obstacle samples")
@@ -116,6 +168,12 @@ def darkest_spot(warped_image, ignore_mask=None, radius=15):
 
     The gray image is averaged over the disk first, so one dark noise pixel does not count.
     Spots touching `ignore_mask` (ArUco markers, also black) or the image border are skipped.
+    Args:
+        warped_image (numpy.ndarray): the top-view BGR image.
+        ignore_mask (numpy.ndarray): optional mask (255 = ignore) of pixels to ignore.
+        radius (int): radius of the disk in pixels.
+    Returns:
+        tuple: (x, y) of the darkest spot in top-view pixels.
     """
     gray = obstacle_gray(warped_image).astype(np.float32)
     size = 2 * radius + 1
@@ -136,6 +194,13 @@ def auto_obstacle_threshold(warped_image, ignore_mask=None, radius=15, margin=20
 
     Returns (threshold, (x, y)): threshold = lightest pixel of the spot + `margin`
     (threshold_from_obstacle). Raise `margin` if lighter obstacles are missed.
+    args:
+        warped_image (numpy.ndarray): the top-view BGR image.
+        ignore_mask (numpy.ndarray): optional mask (255 = ignore) of pixels to ignore.
+        radius (int): radius of the disk in pixels.
+        margin (float): gray levels to add to the lightest obstacle pixel.
+    Returns:
+        tuple: (threshold, (x, y)) where threshold is the gray level for obstacles and (x, y) is the darkest spot in top-view pixels.
     """
     x, y = darkest_spot(warped_image, ignore_mask, radius)
     spot = np.zeros(warped_image.shape[:2], np.uint8)
@@ -149,6 +214,13 @@ def detect_obstacles(warped_image, ignore_mask=None, min_area=2000, threshold=No
     Dark pixels are found with `threshold` (gray level, see obstacle_mask(); None = Otsu);
     pixels under `ignore_mask` (ArUco markers) are ignored; regions smaller than `min_area`
     are discarded.
+    Args:
+        warped_image (numpy.ndarray): the top-view BGR image.
+        ignore_mask (numpy.ndarray): optional mask (255 = ignore) of pixels to ignore.
+        min_area (float): minimum area in pixels^2 for an obstacle to be kept.
+        threshold (float): gray level for the obstacles; None = Otsu.
+    Returns:
+        list: a list of obstacle dicts, sorted top to bottom.
     """
     dark = obstacle_mask(warped_image, ignore_mask, threshold)
     obstacles = []
@@ -181,6 +253,19 @@ def analyse_frame(camera_image, size=DEFAULT_SIZE, previous_transform=None,
     with a stabilizer, the corner markers may be left out and their last position is reused).
     obstacle_threshold: gray level for the obstacles; "auto" = from the darkest spot of the top view
     (auto_obstacle_threshold, + obstacle_margin gray levels); None = Otsu.
+    Args:
+        camera_image (numpy.ndarray): the camera image.
+        size (tuple): the size of the top-view image in pixels.
+        previous_transform (array-like): 3x3 camera -> playground transform to reuse if a corner marker is missing.
+        heading_offset (float): radians to add to the marker's heading.
+        find_obstacles (bool): whether to detect obstacles.
+        stabilizer (dict): optional stabilizer state, from make_stabilizer().
+        marker_ids (iterable): only look for these markers.
+        roi (tuple): optional camera-pixel window (x, y, w, h) to look for the markers.
+        obstacle_threshold (float or str): gray level for the obstacles; "auto" = from the darkest spot of the top view; None = Otsu.
+        obstacle_margin (float): gray levels to add to the lightest obstacle pixel when using "auto" threshold.
+    Returns:
+        dict: a frame dict with the warped image, transform, poses, obstacles, markers, obstacle threshold and darkest spot.
     """
     markers = detect_markers(camera_image, marker_ids, roi)
     if stabilizer is not None:

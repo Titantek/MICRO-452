@@ -23,11 +23,15 @@ import cv2
 def open_camera(index=0, width=1920, height=1080, backend=None, warmup_frames=5):
     """Open a camera and return its dict.
 
-    index         : camera index (0 = default webcam) or a video file path.
-    width, height : requested resolution (the camera may pick the closest one it supports).
-    backend       : cv2.CAP_* backend (e.g. cv2.CAP_DSHOW or cv2.CAP_MSMF on Windows).
-                    None = OpenCV's default. If the given backend fails, the default is tried.
-    warmup_frames : frames discarded after opening, while exposure / white balance settle.
+    Args:
+        index (int or str): camera index (0 = default webcam) or a video file path.
+        width (int): requested width.
+        height (int): requested height.
+        backend (int)              : cv2.CAP_* backend (e.g. cv2.CAP_DSHOW or cv2.CAP_MSMF on Windows).
+                                     None = OpenCV's default. If the given backend fails, the default is tried.
+        warmup_frames (int)        : frames discarded after opening, while exposure / white balance settle.
+    Returns:
+        (dict): camera dict with keys: "index" (int or str), "capture" (cv2.VideoCapture).
     """
     backend = cv2.CAP_ANY if backend is None else backend
     capture = None
@@ -56,11 +60,22 @@ def open_camera(index=0, width=1920, height=1080, backend=None, warmup_frames=5)
 
 
 def camera_is_open(camera):
+    """Return True if the camera is open and ready to read frames.
+    Args:
+        camera (dict): camera dict returned by open_camera().
+    Returns:
+        bool: True if the camera is open and ready to read frames, False otherwise.
+    """
     return camera["capture"] is not None and camera["capture"].isOpened()
 
 
 def camera_resolution(camera):
-    """Actual (width, height) delivered by the camera, or None if it is closed."""
+    """Actual (width, height) delivered by the camera, or None if it is closed.
+    Args:
+        camera (dict): camera dict returned by open_camera().
+    Returns:
+        tuple: (width, height) if the camera is open, None otherwise.
+    """
     if not camera_is_open(camera):
         return None
     capture = camera["capture"]
@@ -68,7 +83,12 @@ def camera_resolution(camera):
 
 
 def read_frame(camera):
-    """Return the next BGR frame."""
+    """Return the next BGR frame.
+    Args:
+        camera (dict): camera dict returned by open_camera().
+    Returns:
+        numpy.ndarray: the next BGR frame.
+    """
     if not camera_is_open(camera):
         raise RuntimeError("The camera is closed")
     ok, frame = camera["capture"].read()
@@ -78,6 +98,10 @@ def read_frame(camera):
 
 
 def release_camera(camera):
+    """Release the camera.
+    Args:
+        camera (dict): camera dict returned by open_camera().
+    """
     if camera["capture"] is not None:
         camera["capture"].release()
         camera["capture"] = None
@@ -85,7 +109,12 @@ def release_camera(camera):
 
 @contextlib.contextmanager
 def opened_camera(*args, **kwargs):
-    """`with opened_camera(index=1) as camera:` -> the camera is released at the end."""
+    """`with opened_camera(index=1) as camera:` -> the camera is released at the end.
+    Args:
+        *args, **kwargs: passed to open_camera().
+    Yields:
+            dict: camera dict returned by open_camera().
+    """
     camera = open_camera(*args, **kwargs)
     try:
         yield camera
@@ -94,7 +123,12 @@ def opened_camera(*args, **kwargs):
 
 
 def load_image(path):
-    """Load a BGR image from disk, raising a clear error instead of returning None."""
+    """Load a BGR image from disk, raising a clear error instead of returning None.
+    Args:
+        path (str or pathlib.Path): path to the image file.
+    Returns:
+        numpy.ndarray: the BGR image.
+    """
     image = cv2.imread(os.fspath(path))
     if image is None:
         raise FileNotFoundError(f"Could not load image {path!r}")

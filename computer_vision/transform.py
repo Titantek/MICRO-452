@@ -17,6 +17,12 @@ PLAYGROUND_MM = (1178, 830)
 
 
 def _detector_parameters(threshold_constant):
+    """Return the ArUco detector parameters.
+    Args:
+        threshold_constant (float): the adaptive threshold constant.
+    Returns:
+        cv2.aruco.DetectorParameters: the detector parameters.
+    """
     if hasattr(cv2.aruco, "DetectorParameters"):
         parameters = cv2.aruco.DetectorParameters()
     else:  # OpenCV < 4.7
@@ -28,6 +34,15 @@ def _detector_parameters(threshold_constant):
 
 
 def _detect_once(channel, dictionary, parameters):
+    """Detect ArUco markers in a single channel image, return {id: (4, 2) float32 corners}.
+    The corners are in ArUco order: the marker's own top-left, top-right, bottom-right, bottom-left.
+    Args:
+        channel (numpy.ndarray): the single-channel image to detect markers in.
+        dictionary (cv2.aruco.Dictionary): the ArUco dictionary to use.
+        parameters (cv2.aruco.DetectorParameters): the detector parameters.
+    Returns:
+        dict: a dictionary mapping marker IDs to their corners.
+    """
     if hasattr(cv2.aruco, "ArucoDetector"):
         quads, ids, _ = cv2.aruco.ArucoDetector(dictionary, parameters).detectMarkers(channel)
     else:
@@ -46,10 +61,12 @@ def detect_markers(image, marker_ids=None, roi=None):
     of the image are tried (closing / median remove the thin paper-edge shadow,
     the red channel makes the beige carpet bright) and the detections are merged.
 
-    marker_ids : iterable of IDs to look for. None = keep every marker found
-                 (all passes are run). With IDs, stops as soon as all are found.
-    roi        : (x0, y0, x1, y1) camera-pixel window to search in (much faster for
-                 tracking one marker); returned corners are still full-image pixels.
+    Args:
+        image (numpy.ndarray): the camera image (BGR or grayscale).
+        marker_ids (list or set): optional list of marker IDs to detect (None = all).
+        roi (tuple): optional region of interest (x0, y0, x1, y1) in camera-image pixels; only markers inside this rectangle are returned.
+    Returns:
+        dict: a dictionary mapping marker IDs to their corners.
     """
     offset = np.zeros(2, np.float32)
     if roi is not None:
@@ -87,6 +104,10 @@ def _source_corners(markers):
     """Outer corners of the four corner markers in camera pixels, (4, 2) float32,
     ordered top-left, top-right, bottom-right, bottom-left (in the image).
     Raises ValueError if a corner marker is missing.
+    Args:
+        markers (dict): a dictionary mapping marker IDs to their corners.
+    Returns:
+        numpy.ndarray: the outer corners of the four corner markers in camera pixels.
     """
     missing = [i for i in CORNER_IDS if i not in markers]
     if missing:
@@ -103,6 +124,15 @@ def _source_corners(markers):
 
 
 def _transform_from_corners(source, size, margin):
+    """Perspective transform (3x3) from camera pixels to top-view pixels.
+    The outer corner of each corner marker (farthest from the field centre) is mapped to a corner of the top view, so all four markers are fully visible.
+    Args:
+        source (numpy.ndarray): the outer corners of the four corner markers in camera pixels.
+        size (tuple): the (width, height) of the top view in pixels.
+        margin (float): the number of pixels to leave as a margin around the playground.
+    Returns:
+        numpy.ndarray: the perspective transform (3x3) from camera pixels to top-view pixels.
+    """
     width, height = int(size[0]), int(size[1])
     if width <= 2 * margin or height <= 2 * margin:
         raise ValueError("Output size must be larger than twice the margin")
@@ -119,6 +149,13 @@ def compute_transform(markers, size=DEFAULT_SIZE, margin=0):
     The outer corner of each corner marker (farthest from the field centre)
     is mapped to a corner of the top view, so all four markers are fully visible.
     Raises ValueError if a corner marker is missing.
+
+    Args:
+        markers (dict): a dictionary mapping marker IDs to their corners.
+        size (tuple): the (width, height) of the top view in pixels.
+        margin (float): the number of pixels to leave as a margin around the playground.
+    Returns:
+        numpy.ndarray: the perspective transform (3x3) from camera pixels to top-view pixels.
     """
     return _transform_from_corners(_source_corners(markers), size, margin)
 
@@ -136,6 +173,14 @@ def make_stabilizer(alpha=0.2, jump_threshold=20.0, size=DEFAULT_SIZE, margin=0)
         stabilizer = make_stabilizer()
         while ...:
             frame = analyse_frame(image, stabilizer=stabilizer)
+
+    Args:
+        alpha (float): smoothing factor for the exponential moving average (0 < alpha <= 1).
+        jump_threshold (float): maximum allowed corner jump in pixels before corners are reset.
+        size (tuple): the (width, height) of the top view in pixels.
+        margin (float): the number of pixels to leave as a margin around the playground.
+    Returns:
+        dict: the stabilizer state, to be passed to update_stabilizer() for eachs frame.
     """
     if not 0 < alpha <= 1:
         raise ValueError("alpha must be in (0, 1]")
@@ -143,13 +188,20 @@ def make_stabilizer(alpha=0.2, jump_threshold=20.0, size=DEFAULT_SIZE, margin=0)
             "size": size, "margin": margin, "corners": None}
 
 
-def reset_stabilizer(stabilizer):
-    stabilizer["corners"] = None
+# def reset_stabilizer(stabilizer):
+#     """Forget the last corners seen, so the next frame will reset the smoothing."""
+#     stabilizer["corners"] = None
 
 
 def update_stabilizer(stabilizer, markers):
     """Feed the markers of a new frame, return the stabilized transform.
     Raises ValueError only if no corners have ever been seen.
+
+    Args:
+        stabilizer (dict): the stabilizer state, as returned by make_stabilizer().
+        markers (dict): a dictionary mapping marker IDs to their corners.
+    Returns:
+        numpy.ndarray: the perspective transform (3x3) from camera pixels to top-view pixels.
     """
     corners = stabilizer["corners"]
     try:
@@ -175,6 +227,12 @@ def camera_position(transform, image_shape):
     The floor -> image homography is G = K [r1 r2 t] with K = [[f, 0, cx], [0, f, cy], [0, 0, 1]]
     (square pixels, principal point at the image centre). r1 ⟂ r2 and |r1| = |r2| give f,
     then the camera centre is C = -R^T t. Assumes square top-view pixels (true for DEFAULT_SIZE).
+
+    Args:
+        transform (numpy.ndarray): the perspective transform (3x3) from camera pixels to top-view pixels.
+        image_shape (tuple): the shape of the camera image (height, width, channels).
+    Returns:
+        tuple: (nadir, height) where `nadir` is the (x, y) of the point on the floor right below the camera and `height` is the camera height, both in top-view pixels. Returns None if it cannot be estimated.
     """
     height_px, width_px = image_shape[:2]
     cx, cy = width_px / 2, height_px / 2
@@ -213,7 +271,14 @@ def camera_position(transform, image_shape):
 def combine_camera_positions(estimates):
     """Median of several camera_position() results (None entries are skipped), or None.
     One estimate is noisy (it depends on a focal length found from 4 points); the median of
-    a few seconds of frames is stable enough to be used as a fixed value."""
+    a few seconds of frames is stable enough to be used as a fixed value.
+    
+    Args:
+        estimates (list): a list of camera position estimates, each of which is a tuple (nadir, height) or None.
+
+    Returns:
+        tuple: the combined camera position (nadir, height) or None if no valid estimates are available.
+    """
     valid = [e for e in estimates if e is not None]
     if not valid:
         return None
@@ -224,30 +289,54 @@ def combine_camera_positions(estimates):
 
 def camera_below_image_centre(transform, image_shape, height):
     """Fallback camera position when it cannot be estimated (camera looking almost straight
-    down): nadir = top-view point at the image centre, `height` measured by hand (top-view px)."""
+    down): nadir = top-view point at the image centre, `height` measured by hand (top-view px).
+    Args:
+        transform (numpy.ndarray): the perspective transform (3x3) from camera pixels to top-view pixels.
+        image_shape (tuple): the shape of the camera image (height, width, channels).
+        height (float): the camera height, measured by hand (top-view pixels).
+
+    Returns:
+        tuple: the fallback camera position (nadir, height) or None if it cannot be determined.
+    """
     centre = np.array([[image_shape[1] / 2, image_shape[0] / 2]], dtype=np.float32)
     return to_playground(centre, transform)[0].astype(float), float(height)
 
 
-def correct_height(points, camera, height):
-    """Top-view position of points that are `height` above the floor -> floor position below them.
+# def correct_height(points, camera, height):
+#     """Top-view position of points that are `height` above the floor -> floor position below them.
 
-    The transform assumes everything lies on the floor, so a raised point appears pushed away
-    from the camera nadir by a factor H / (H - h). camera = camera_position(...) (None = no change).
-    `height` in top-view pixels.
-    """
-    points = np.asarray(points, dtype=float)
-    if camera is None or height <= 0:
-        return points
-    nadir, camera_height = camera
-    if camera_height <= height:
-        return points
-    return nadir + (points - nadir) * (camera_height - height) / camera_height
+#     The transform assumes everything lies on the floor, so a raised point appears pushed away
+#     from the camera nadir by a factor H / (H - h). camera = camera_position(...) (None = no change).
+#     `height` in top-view pixels.
+
+#     Args:
+#         points (array-like): the top-view positions of the points to correct.
+#         camera (tuple): the camera position (nadir, height) as returned by camera_position().
+#         height (float): the height of the points above the floor, in top-view pixels.
+#     Returns:
+#         numpy.ndarray: the corrected top-view positions of the points on the floor.
+#     """
+#     points = np.asarray(points, dtype=float)
+#     if camera is None or height <= 0:
+#         return points
+#     nadir, camera_height = camera
+#     if camera_height <= height:
+#         return points
+#     return nadir + (points - nadir) * (camera_height - height) / camera_height
 
 
-def find_playground_transform(image, size=DEFAULT_SIZE, margin=0):
-    """Detect the corner markers in `image` and return the playground transform."""
-    return compute_transform(detect_markers(image, CORNER_IDS), size, margin)
+# def find_playground_transform(image, size=DEFAULT_SIZE, margin=0):
+#     """Detect the corner markers in `image` and return the playground transform.
+    
+#     Args:
+#         image (numpy.ndarray): the camera image.
+#         size (tuple): the desired size of the playground (width, height).
+#         margin (int): the margin to add around the playground.
+
+#     Returns:
+#         numpy.ndarray: the perspective transform (3x3) from camera pixels to top-view pixels.
+#     """
+#     return compute_transform(detect_markers(image, CORNER_IDS), size, margin)
 
 
 def warp_playground(image, transform, size=DEFAULT_SIZE):
@@ -256,6 +345,13 @@ def warp_playground(image, transform, size=DEFAULT_SIZE):
     The image is converted to grayscale before warping. The result is returned
     as a 3-channel BGR image (all channels equal) so callers can still draw
     coloured overlays and use BGR conversions on it.
+
+    Args:
+        image (numpy.ndarray): the camera image.
+        transform (numpy.ndarray): the perspective transform (3x3) from camera pixels to top-view pixels.
+        size (tuple): the desired size of the playground (width, height).
+    Returns:
+        numpy.ndarray: the warped top-view image in BGR format.
     """
     if image.ndim == 3:
         image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
@@ -264,13 +360,27 @@ def warp_playground(image, transform, size=DEFAULT_SIZE):
 
 
 def to_playground(points, transform):
-    """Map camera-image points (N, 2) to playground coordinates (N, 2)."""
+    """Map camera-image points (N, 2) to playground coordinates (N, 2).
+    
+    Args:
+        points (array-like): the camera-image points to map.
+        transform (numpy.ndarray): the perspective transform (3x3) from camera pixels to top-view pixels.
+    Returns:
+        numpy.ndarray: the corrected top-view positions of the points on the floor.
+    """
     points = np.asarray(points, dtype=np.float32).reshape(-1, 1, 2)
     return cv2.perspectiveTransform(points, transform).reshape(-1, 2)
 
 
 def playground_rectangle(markers, transform):
-    """(start, end) of the playground: top-left of ArUco 0 and bottom-right of ArUco 2."""
+    """(start, end) of the playground: top-left of ArUco 0 and bottom-right of ArUco 2.
+    
+    Args:
+        markers (dict): the detected ArUco markers.
+        transform (numpy.ndarray): the perspective transform (3x3) from camera pixels to top-view pixels.
+    Returns:
+        tuple: the top-left and bottom-right coordinates of the playground.
+    """
     if 0 not in markers or 2 not in markers:
         raise ValueError(f"ArUco 0 and 2 must be detected (found {sorted(markers)})")
     corners_0 = to_playground(markers[0], transform)
@@ -289,7 +399,13 @@ _CORNER_DIRECTIONS = {0: (-1, -1), 1: (1, -1), 2: (1, 1), 3: (-1, 1)}
 
 
 def _rotate_vectors(vectors, k):
-    """Directions turned by k quarter turns clockwise (as on screen, y down)."""
+    """Directions turned by k quarter turns clockwise (as on screen, y down).
+    Args:
+        vectors (array-like): the input vectors to rotate.
+        k (int): the number of quarter turns to rotate by.
+    Returns:
+        numpy.ndarray: the rotated vectors.
+    """
     dx, dy = np.asarray(vectors, dtype=float).T
     return np.stack([(dx, dy), (-dy, dx), (-dx, -dy), (dy, -dx)][k % 4], axis=-1)
 
@@ -300,6 +416,12 @@ def upright_rotation(markers, image_shape=None):
 
     Needs 2 corner markers, or 1 with `image_shape` (its direction from the image centre).
     Returns None if that is not enough: keep the previous rotation then.
+
+    Args:
+        markers (dict): a dictionary mapping marker IDs to their corners.
+        image_shape (tuple): the shape of the camera image (height, width, channels).
+    Returns:
+        int: the number of quarter turns clockwise (0-3) that puts ArUco 0 at the top left of the camera image, or None if it cannot be determined.
     """
     centres = {i: np.asarray(markers[i], dtype=float).reshape(-1, 2).mean(axis=0)
                for i in _CORNER_DIRECTIONS if i in markers}
@@ -317,7 +439,13 @@ def upright_rotation(markers, image_shape=None):
 
 
 def rotate_image(image, k):
-    """Image turned by k quarter turns clockwise."""
+    """Image turned by k quarter turns clockwise.
+    Args:
+        image (numpy.ndarray): the input image to rotate.
+        k (int): the number of quarter turns to rotate by.
+    Returns:
+        numpy.ndarray: the rotated image.
+    """
     k = (k or 0) % 4
     if k == 0:
         return image
@@ -325,7 +453,14 @@ def rotate_image(image, k):
 
 
 def rotate_points(points, k, image_shape):
-    """Pixel points of an image of `image_shape` -> same points in rotate_image(image, k)."""
+    """Pixel points of an image of `image_shape` -> same points in rotate_image(image, k).
+    Args:
+        points (array-like): the input points to rotate.
+        k (int): the number of quarter turns to rotate by.
+        image_shape (tuple): the shape of the image (height, width, channels).
+    Returns:
+        numpy.ndarray: the rotated points.
+    """
     k = (k or 0) % 4
     points = np.asarray(points, dtype=float)
     x, y = points[..., 0], points[..., 1]
@@ -336,7 +471,14 @@ def rotate_points(points, k, image_shape):
 
 def upright_image(image, markers, k=None):
     """(image, markers, k) turned so that ArUco 0 is at the top left. k = rotation to use
-    (None = from these markers, 0 if they are not enough)."""
+    (None = from these markers, 0 if they are not enough).
+    Args:
+        image (numpy.ndarray): the input image to rotate.
+        markers (dict): a dictionary mapping marker IDs to their corners.
+        k (int): the number of quarter turns to rotate by, or None to determine from markers.
+    Returns:
+        tuple: a tuple containing the rotated image, the rotated markers, and the rotation used.
+    """
     if k is None:
         k = upright_rotation(markers, image.shape) or 0
     turned = {i: rotate_points(q, k, image.shape).astype(np.float32) for i, q in markers.items()}
