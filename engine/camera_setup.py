@@ -5,9 +5,7 @@ import time
 import cv2
 import numpy as np
 
-from computer_vision import (ALL_MARKER_IDS, CORNER_IDS, DEFAULT_SIZE, PLAYGROUND_MM, camera_below_image_centre,
-                             camera_position, combine_camera_positions, compute_transform, detect_markers,
-                             mm_to_px, read_frame, upright_image, upright_rotation)
+from computer_vision import ALL_MARKER_IDS, detect_markers, read_frame, upright_image, upright_rotation
 
 WINDOW = "Camera setup"
 GREEN, RED, WHITE, BLACK = (0, 200, 0), (0, 0, 255), (255, 255, 255), (0, 0, 0)
@@ -164,61 +162,3 @@ def wait_for_markers(camera, seconds=10.0, required=ALL_MARKER_IDS, stable_frame
     finally:
         cv2.destroyWindow(WINDOW)
         cv2.waitKey(1)
-
-
-def measure_camera(camera, size=DEFAULT_SIZE, n_frames=30, height_mm=None, nadir_mm=None, verbose=True):
-    """Camera position (nadir, height) in top-view pixels, measured ONCE at setup.
-
-    nadir = floor point right below the camera (can be outside the field), height = camera height.
-    Values measured by hand are used first; what is missing is estimated from the image on
-    `n_frames` frames (median). The estimate assumes an ideal camera (no lens distortion, optical
-    centre in the middle of the image), so it can be quite wrong: measure by hand when possible.
-    height_mm : camera lens height above the floor (tape measure).
-    nadir_mm  : (x, y) of the floor point below the camera, in playground mm from the top-left
-                corner of ArUco 0 (x to the right, y down; y > 830 = beyond the bottom edge).
-                None = estimated, or the image centre if it cannot be estimated.
-    Returns None if the height is unknown (the marker height correction is then off).
-    """
-    estimates, transform, shape = [], None, None
-    for _ in range(n_frames):
-        image = read_frame(camera)
-        try:
-            transform = compute_transform(detect_markers(image, CORNER_IDS), size)
-        except ValueError:
-            continue
-        shape = image.shape
-        estimates.append(camera_position(transform, shape))
-    estimate = combine_camera_positions(estimates)
-    found = sum(e is not None for e in estimates)
-
-    nadir, height, sources = None, None, []
-    if nadir_mm is not None:
-        nadir = np.asarray(mm_to_px(nadir_mm, size), dtype=float)
-        sources.append("nadir: by hand")
-    elif estimate is not None:
-        nadir = estimate[0]
-        sources.append(f"nadir: estimated ({found}/{n_frames} frames)")
-    elif transform is not None:
-        nadir = camera_below_image_centre(transform, shape, 0)[0]
-        sources.append("nadir: image centre")
-    if height_mm:
-        height = float(mm_to_px(height_mm, size))
-        sources.append("height: by hand")
-    elif estimate is not None:
-        height = estimate[1]
-        sources.append(f"height: estimated ({found}/{n_frames} frames)")
-    result = None if nadir is None or height is None else (nadir, height)
-
-    if verbose:
-        mm = PLAYGROUND_MM[0] / size[0]
-        if estimate is not None:
-            (ex, ey), eh = estimate
-            print(f"Estimate from the image: camera {eh * mm:.0f} mm high, above ({ex * mm:.0f}, {ey * mm:.0f}) mm")
-        if result is None:
-            print("Camera position unknown: marker height correction OFF "
-                  "(set config camera_height_mm to the camera height measured by hand)")
-        else:
-            (nx, ny), h = result
-            print(f"Used: camera {h * mm:.0f} mm high, above ({nx * mm:.0f}, {ny * mm:.0f}) mm "
-                  f"[{', '.join(sources)}]")
-    return result

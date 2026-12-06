@@ -18,8 +18,6 @@ WHEEL_SEPARATION = 94
 SPEED_CONV_FACTOR = (278/(12.09-2.94))/90   # mm/s per Thymio speed unit
 # 1 top-view pixel = 1 mm (DEFAULT_SIZE in computer_vision/transform.py), the runner converts to mm.
 TS = 0.1
-POS_ERR_KIDNAP = 100
-THETA_ERR_KIDNAP = 0.1
 KIDNAP_DETECTION = False   # disabled for now: every camera measurement goes through the normal update
 
 Q_FILTER = np.diag([
@@ -105,10 +103,8 @@ def kalman_filter(cv_position, speed, x_est_prev, P_est_prev, dt=TS):
         i = z - np.dot(H, x_est_a_priori)
         i[2, 0] = (i[2, 0] + np.pi) % (2 * np.pi) - np.pi
 
-        position_error = np.linalg.norm(i[:2, 0])
-        heading_error = abs(i[2, 0])
 
-        if KIDNAP_DETECTION and (position_error > POS_ERR_KIDNAP or heading_error > THETA_ERR_KIDNAP):  # Could also use accelerometer in thymio
+        if KIDNAP_DETECTION:  
             kidnapped = True
             x_est = z
             P_est = 1000 * np.eye(3)
