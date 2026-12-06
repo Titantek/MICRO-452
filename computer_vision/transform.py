@@ -48,10 +48,12 @@ def detect_markers(image, marker_ids=None, roi=None):
     """Return {marker_id: (4, 2) float32 corners} in camera-image pixels.
 
     Corners are in ArUco order: the marker's own top-left, top-right, bottom-right,
-    bottom-left. The corner markers sit on the paper edge with no white margin,
-    so a single detector pass misses some of them; several preprocessed versions
-    of the image are tried (closing / median remove the thin paper-edge shadow,
-    the red channel makes the beige carpet bright) and the detections are merged.
+    bottom-left. The corner markers need a white margin (we leave 1 cm): when
+    their black border touches a dark background, a single detector pass misses
+    some of them. To stay robust when the margin is small or missing, several
+    preprocessed versions of the image are tried (closing / median remove the
+    thin paper-edge shadow, the red channel makes a beige floor bright) and the
+    detections are merged.
 
     Args:
         image (numpy.ndarray): the camera image (BGR or grayscale).
